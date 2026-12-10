@@ -104,6 +104,17 @@
       <div id="sliders" class="divide-y divide-line border-y border-line"></div>
     </section>
 
+    <!-- 3. Hint -->
+    <section class="mb-6">
+      <div class="flex items-baseline justify-between mb-1">
+        <h2 class="cond font-extrabold text-2xl uppercase">What is it?</h2>
+        <span class="font-mono text-xs text-mute">03</span>
+      </div>
+      <label for="hint" class="block text-sm text-mute mb-2">Optional. Anything you know helps: the menu name, the protein, the cuisine.</label>
+      <input id="hint" type="text" maxlength="160" autocomplete="off" placeholder="e.g. pan-seared sea bass, Caribbean place"
+        class="w-full h-12 px-3 bg-paper border border-line text-[16px] placeholder:text-[#a39b91] focus:outline-none focus:border-ink focus:ring-1 focus:ring-ink" />
+    </section>
+
     <div id="error" role="alert" class="hidden border-l-4 border-tomato bg-paper text-sm p-3 mb-6"></div>
 
     <section id="result" class="hidden" aria-live="polite"></section>
@@ -165,7 +176,7 @@
   });
 
   // ---------- Photo ----------
-  const compressImage = (file, maxDim = 1024, quality = 0.82) => new Promise((resolve, reject) => {
+  const compressImage = (file, maxDim = 1600, quality = 0.9) => new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Could not read that image.'));
     reader.onload = () => {
@@ -219,15 +230,31 @@
   // ---------- AI ----------
   function buildPrompt() {
     const profile = FLAVORS.map(f => `- ${f.label}: ${values[f.key]}/10`).join('\n');
-    return `You are a world-class chef and food scientist. Look carefully at the attached photo of a restaurant dish and reverse-engineer a recipe a home cook can make.
+    const hint = $('hint').value.trim();
+    const hintBlock = hint
+      ? `\nThe diner says this dish is: "${hint}". Treat this as ground truth for what the dish and its main ingredients are, even if the photo suggests otherwise. Use the photo for cooking method, sauces, garnish and portion.\n`
+      : '';
+    return `You are a world-class chef and food scientist. Look carefully at the attached photo of a dish and reverse-engineer a recipe a home cook can make.
+${hintBlock}
+Step 1 - identify before you name anything. Study the photo closely and note concrete visual evidence for each component:
+- Protein: look for skin (fish skin is thin, often silvery, grey or dark, sometimes with scale texture; poultry skin is thicker, bumpy, yellowish), and flesh structure (fish separates into flakes or layered sheets; chicken tears into long fibres; red meat is dense and dark). Note bones, shape of the cut, and colour of the flesh.
+- Starch, vegetables, sauces and garnish: colour, texture, sheen, grain shape.
+- Cooking method: char marks, crust, steaming, frying, braising.
+Only after listing evidence, decide what each component is. Do not default to the most common protein; if evidence is ambiguous, say so and lower the confidence.
 
-The diner rated the flavors they tasted (1 = barely noticeable, 10 = very intense):
+Step 2 - the diner rated the flavors they tasted (1 = barely noticeable, 10 = very intense):
 ${profile}
 
 Use these ratings to tune seasoning, sauces and techniques so the home version matches what they tasted. If the photo does not show food, say so in dishName and keep other fields minimal.
 
-Respond with ONLY valid JSON (no markdown fences, no commentary) in exactly this shape:
+Respond with ONLY valid JSON (no markdown fences, no commentary) in exactly this shape, with "identification" filled in first:
 {
+  "identification": {
+    "visibleEvidence": ["short observations from the photo, e.g. 'thin grey skin with scale pattern', 'white flesh separating into flakes'"],
+    "mainProtein": "what the protein is, or 'none'",
+    "confidence": "high | medium | low",
+    "couldAlsoBe": ["1-2 plausible alternative dishes or proteins"]
+  },
   "dishName": "string",
   "description": "one-sentence description of the dish",
   "servings": "e.g. 2",
@@ -238,6 +265,23 @@ Respond with ONLY valid JSON (no markdown fences, no commentary) in exactly this
   "instructions": ["clear step-by-step home instructions"],
   "chefTip": "one final tip for nailing it at home"
 }`;
+  }
+
+  // Prefer stronger vision models; fall back to Puter's default if one is unavailable.
+  const MODELS = ['gpt-5', 'gpt-4.1', 'gpt-4o'];
+  async function askAI(prompt, image) {
+    for (const model of MODELS) {
+      try {
+        const resp = await puter.ai.chat(prompt, image, false, { model });
+        if (extractText(resp).trim()) return resp;
+      } catch (err) {
+        const msg = String(err?.error?.message || err?.message || err || '');
+        // Stop on sign-in / usage problems; those will not be fixed by switching model.
+        if (/auth|sign|login|cancel|limit|quota|insufficient|funds/i.test(msg)) throw err;
+        console.warn('Model ' + model + ' failed, trying next:', msg);
+      }
+    }
+    return puter.ai.chat(prompt, image);
   }
 
   function extractText(resp) {
@@ -306,6 +350,7 @@ Respond with ONLY valid JSON (no markdown fences, no commentary) in exactly this
           <h2 class="cond font-black text-[40px] leading-[.95] uppercase mt-4 [text-wrap:balance]">${esc(r.dishName || 'Unknown dish')}</h2>
           ${r.description ? `<p class="text-mute mt-2">${esc(r.description)}</p>` : ''}
           ${meta.length ? `<p class="font-mono text-sm mt-3">${meta.join('  ·  ')}</p>` : ''}
+          ${idLine(r.identification)}
 
           <div class="mt-6">${head('Your palate')}<div class="space-y-1.5">${profile}</div></div>
           <div class="mt-7">${head('Hidden flavor secrets')}<ul class="text-[15px]">${secrets}</ul></div>
@@ -314,7 +359,17 @@ Respond with ONLY valid JSON (no markdown fences, no commentary) in exactly this
 
           ${r.chefTip ? `<p class="mt-7 border-2 border-ink p-4 text-[15px]"><span class="cond font-extrabold uppercase">From the pass:</span> ${esc(r.chefTip)}</p>` : ''}
 
-          <div class="grid grid-cols-2 gap-2 mt-7">
+          <form id="fixForm" class="mt-7 border-t border-dashed border-line pt-5">
+            <label for="fixInput" class="cond font-extrabold uppercase text-lg block">Not right?</label>
+            <p class="text-sm text-mute mb-2">Tell us what it actually is and we will redo the ticket.</p>
+            <div class="flex gap-2">
+              <input id="fixInput" type="text" maxlength="160" autocomplete="off" placeholder="e.g. grilled snapper"
+                class="flex-1 h-12 px-3 bg-counter border border-line text-[16px] focus:outline-none focus:border-ink focus:ring-1 focus:ring-ink" />
+              <button class="h-12 px-4 bg-tomato text-paper font-semibold active:bg-ink">Redo</button>
+            </div>
+          </form>
+
+          <div class="grid grid-cols-2 gap-2 mt-5">
             <button id="copyBtn" class="h-12 border-2 border-ink font-semibold active:bg-ink active:text-paper">Copy recipe</button>
             <button id="newBtn" class="h-12 bg-ink text-paper font-semibold active:bg-tomato">New dish</button>
           </div>
@@ -323,8 +378,29 @@ Respond with ONLY valid JSON (no markdown fences, no commentary) in exactly this
       </article>`;
     $('result').classList.remove('hidden');
     $('copyBtn').onclick = () => copyRecipe(r);
+    $('fixForm').onsubmit = (e) => {
+      e.preventDefault();
+      const fix = $('fixInput').value.trim();
+      if (!fix) return $('fixInput').focus();
+      $('hint').value = fix;
+      decode();
+    };
     $('newBtn').onclick = resetApp;
     $('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function idLine(id) {
+    if (!id || typeof id !== 'object') return '';
+    const conf = String(id.confidence || '').toLowerCase();
+    const tone = conf === 'low' ? 'text-tomato' : 'text-mute';
+    const alts = list(id.couldAlsoBe).filter(Boolean);
+    const ev = list(id.visibleEvidence).filter(Boolean);
+    return `
+      <div class="mt-3 text-[13px] ${tone}">
+        ${conf ? `<span class="font-semibold">${esc(conf.charAt(0).toUpperCase() + conf.slice(1))} confidence</span>` : ''}
+        ${alts.length ? `${conf ? ' · ' : ''}Could also be: ${alts.map(esc).join(', ')}` : ''}
+        ${ev.length ? `<details class="mt-1"><summary class="cursor-pointer text-mute underline underline-offset-2">What the AI saw</summary><ul class="mt-1 list-disc pl-5 text-mute">${ev.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
+      </div>`;
   }
 
   function renderRaw(text) {
@@ -355,18 +431,19 @@ Respond with ONLY valid JSON (no markdown fences, no commentary) in exactly this
     $('placeholder').classList.remove('hidden');
     $('result').classList.add('hidden');
     $('result').innerHTML = '';
+    $('hint').value = '';
     setLoading(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   // ---------- Go ----------
-  $('decodeBtn').addEventListener('click', async () => {
+  async function decode() {
     if (!imageDataUrl) return showError('Take or upload a photo first.');
     if (typeof puter === 'undefined') return showError('Puter.js did not load. Check your connection and reload.');
     hideError();
     setLoading(true);
     try {
-      const resp = await puter.ai.chat(buildPrompt(), imageDataUrl);
+      const resp = await askAI(buildPrompt(), imageDataUrl);
       const text = extractText(resp);
       const recipe = parseJSON(text);
       if (recipe && (recipe.dishName || recipe.ingredients)) renderRecipe(recipe);
@@ -378,7 +455,8 @@ Respond with ONLY valid JSON (no markdown fences, no commentary) in exactly this
     } finally {
       setLoading(false);
     }
-  });
+  }
+  $('decodeBtn').addEventListener('click', decode);
 }
 </script>
 </body>
