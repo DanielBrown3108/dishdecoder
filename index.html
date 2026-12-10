@@ -23,18 +23,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: { paper: '#ffffff', counter: '#f4f1ec', ink: '#141414', mute: '#6b6560', line: '#dcd6ce', tomato: '#e3341b', ghost: '#8f8a84' },
-          fontFamily: { sans: ['Archivo', 'system-ui', 'sans-serif'], mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace'] },
-        },
-      },
-    };
-  </script>
-  <script src="https://js.puter.com/v2/"></script>
+  <link rel="stylesheet" href="tw.css" />
+  <script src="https://js.puter.com/v2/" async></script>
   <style>
     /*
       VOICE   warm but plain; a cook's notebook, not a chatbot
@@ -308,7 +298,7 @@ ${SCHEMA(false)}`;
     return JSON.stringify({ dishName: r.dishName, ingredients: list(r.ingredients).map(i => ({ item: i.item, amount: i.amount, component: i.component })), instructions: r.instructions });
   }
   function feedbackText(fb) {
-    const parts = [`${fb.by === 'cook' ? '[Rated by the person who makes the real dish] ' : ''}Overall: ${fb.closeness}/100 close (${closeWord(fb.closeness)}).`];
+    const parts = [`${fb.by === 'cook' ? '[Rated by the person who makes the real dish] ' : fb.by === 'friend' ? '[Rated by someone else who knows the real dish] ' : ''}Overall: ${fb.closeness}/100 close (${closeWord(fb.closeness)}).`];
     const adj = FLAVORS.filter(f => fb.adjust[f.key]).map(f => `${f.label}: ${ADJ.find(a => a[0] === fb.adjust[f.key])[1].toLowerCase()}`);
     parts.push(adj.length ? 'Flavor changes wanted: ' + adj.join('; ') + '.' : 'Flavor balance: about right.');
     if (fb.wrong.length) parts.push('Ingredients that should NOT be in it: ' + fb.wrong.join(', ') + '.');
@@ -543,6 +533,106 @@ ${SCHEMA(true)}`;
     } catch {
       showError("That file isn't a Ghost Plate backup.");
     }
+  }
+
+  // ---------------- Rating links (no database: the data rides in the link) ----------------
+  const b64url = bytes => { let s = ''; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+  const unb64url = str => { const s = atob(str.replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(s, c => c.charCodeAt(0)); };
+  async function packLink(obj) {
+    const bytes = new TextEncoder().encode(JSON.stringify(obj));
+    if (window.CompressionStream) {
+      try { return 'z' + b64url(new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer())); } catch {}
+    }
+    return 'j' + b64url(bytes);
+  }
+  async function unpackLink(str) {
+    let bytes = unb64url(decodeURIComponent(str).slice(1));
+    if (str[0] === 'z') bytes = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+  const appUrl = () => location.origin + location.pathname;
+  function showInfo(msg) { $('error').textContent = msg; $('error').classList.remove('hidden', 'border-tomato'); $('error').classList.add('border-ink'); }
+  const zeroAdjust = () => Object.fromEntries(FLAVORS.map(f => [f.key, 0]));
+
+  async function askSomeone(d, b, btn, label) {
+    const r = b.recipe;
+    const name = r.dishName || d.memory.name || 'this dish';
+    const payload = { t: 'rate', v: 1, id: d.id, n: b.n, mode: d.mode || 'gone', name, who: d.memory.place || '', avoid: d.memory.avoid || '',
+      r: { dishName: r.dishName, whatWeThink: r.whatWeThink, servings: r.servings, totalTime: r.totalTime, difficulty: r.difficulty,
+        ingredients: list(r.ingredients).map(i => ({ item: i.item, amount: i.amount, component: i.component, source: i.source, why: i.why })),
+        instructions: r.instructions, chefTip: r.chefTip, changes: b.n > 1 ? r.changes : undefined } };
+    const link = appUrl() + '#rate=' + await packLink(payload);
+    const text = d.mode === 'still'
+      ? `I'm trying to make your ${name} and wrote down version ${b.n}. Can you look at it and tell me what's off? Takes a minute: ${link}`
+      : `Can you look at my version ${b.n} of ${name} and tell me what's off? ${link}`;
+    shareText('Rate my version', text, btn, label);
+  }
+
+  async function rateView(str) {
+    let data;
+    try { data = await unpackLink(str); if (!data || data.t !== 'rate' || !data.r) throw 0; }
+    catch { homeView(); return showError("This link doesn't work. It may have been cut off when it was sent. Ask them to send it again."); }
+    nav({ v: 'rate', p: str });
+    hideError();
+    window.scrollTo(0, 0);
+    const d = { id: `rate-${data.id}-${data.n}`, shared: true, mode: data.mode, memory: { name: data.name, place: data.who, avoid: data.avoid }, flavors: {}, batches: [], scale: 1 };
+    const b = { n: data.n, created: Date.now(), recipe: data.r, feedback: null };
+    const stored = loadDraft(d.id);
+    draft = stored && stored.n === b.n ? stored : { id: d.id, n: b.n, closeness: 50, adjust: zeroAdjust(), wrong: [], confirmed: [], notes: '', by: data.mode === 'still' ? 'cook' : 'friend', from: '' };
+    $('view').innerHTML = `
+      <p class="font-mono text-xs uppercase text-mute mb-1">Someone wants your opinion</p>
+      <h2 class="cond font-black text-[34px] leading-[.95] uppercase">Is this how it should taste?</h2>
+      <p class="mt-3 mb-5">They're trying to make ${esc(data.name)}${data.mode === 'still' ? ' the way you do' : ''}. This is their version ${data.n}. Read it, or taste it if they made it for you, then tell them what's off.</p>
+      ${ticket(d, b, true, true)}
+      ${feedbackPanel(d, b)}`;
+    lastPrinted = { id: d.id, n: b.n };
+    bindFeedback(() => {});
+    $('fb-from').oninput = e => { draft.from = e.target.value; saveDraft(); };
+    setSecondary(null);
+    setPrimary('Send my answer', async () => {
+      const fb = { closeness: draft.closeness, adjust: draft.adjust, wrong: draft.wrong, confirmed: draft.confirmed, notes: draft.notes.trim(), by: draft.by, from: (draft.from || '').trim() };
+      const link = appUrl() + '#reply=' + await packLink({ t: 'reply', v: 1, id: data.id, n: data.n, fb });
+      const text = `${fb.from ? fb.from + ' here. ' : ''}My answer on version ${data.n} of ${data.name}: ${link}`;
+      shareText('My answer', text, null, '');
+      clearDraft(d.id);
+      $('view').innerHTML = `
+        <h2 class="cond font-black text-[34px] leading-[.95] uppercase">Thanks.</h2>
+        <p class="mt-3">When they open your answer, it fills in their next version. You can close this now.</p>
+        <p class="text-[13px] text-mute mt-6 mb-2">Didn't send? Copy the link and paste it to them.</p>
+        <button id="copyReply" class="h-12 px-4 border-2 border-ink font-semibold active:bg-ink active:text-paper">Copy my answer</button>`;
+      $('copyReply').onclick = e => navigator.clipboard?.writeText(text).then(() => { e.target.textContent = 'Copied'; }).catch(() => showError("Couldn't copy. Your browser blocked it."));
+      setPrimary('Try it with a dish of your own', () => { history.replaceState({ v: 'home' }, '', location.pathname); homeView(); });
+    });
+  }
+
+  async function applyReply(str) {
+    let data;
+    try { data = await unpackLink(str); if (!data || data.t !== 'reply' || !data.fb) throw 0; }
+    catch { homeView(); return showError("This link doesn't work. It may have been cut off when it was sent. Ask them to send it again."); }
+    const fb = data.fb;
+    const from = String(fb.from || '').slice(0, 40);
+    const said = `${from || 'They'} said ${Math.max(0, Math.min(100, +fb.closeness || 0))}% close.${list(fb.wrong).length ? ' Not in it: ' + list(fb.wrong).join(', ') + '.' : ''}${fb.notes ? ' Notes: "' + String(fb.notes).slice(0, 400) + '"' : ''}`;
+    const d = getDish(data.id);
+    if (!d) { homeView(); return showError(`That answer is for a dish that isn't on this phone. Open it on the phone you sent it from. ${said}`); }
+    const b = d.batches.find(x => x.n === data.n), latest = d.batches.at(-1);
+    if (!b || b !== latest || b.feedback || d.found) {
+      dishView(d.id);
+      return showError(`That answer is for version ${data.n}, but you've already moved past it. Here's what they said, so you can add it to your notes: ${said}`);
+    }
+    const adjust = zeroAdjust();
+    for (const f of FLAVORS) { const v = Math.round(+((fb.adjust || {})[f.key]) || 0); adjust[f.key] = Math.max(-2, Math.min(2, v)); }
+    draft = { id: d.id, n: b.n, closeness: Math.max(0, Math.min(100, Math.round((+fb.closeness || 0) / 5) * 5)), adjust,
+      wrong: list(fb.wrong).map(String).slice(0, 50), confirmed: list(fb.confirmed).map(String).slice(0, 50), notes: String(fb.notes || '').slice(0, 1500),
+      by: fb.by === 'cook' ? 'cook' : 'friend', from };
+    saveDraft();
+    dishView(d.id);
+    showInfo(`${from || 'They'} rated version ${b.n}: ${draft.closeness}%. Their answers are filled in below. Check them, then get version ${b.n + 1}.`);
+  }
+  function routeHash() {
+    const h = location.hash;
+    if (h.startsWith('#rate=')) { rateView(h.slice(6)); return true; }
+    if (h.startsWith('#reply=')) { const p = h.slice(7); history.replaceState({ v: 'home' }, '', location.pathname); applyReply(p); return true; }
+    return false;
   }
 
   // ---------------- Views ----------------
@@ -836,7 +926,7 @@ ${SCHEMA(true)}`;
   }
 
   let lastPrinted = {};
-  function ticket(d, b, editable) {
+  function ticket(d, b, editable, shared = false) {
     const r = b.recipe;
     const groups = {};
     list(r.ingredients).forEach(i => {
@@ -903,13 +993,13 @@ ${SCHEMA(true)}`;
           ${r.whatWeThink ? `<p class="text-mute mt-2">${esc(r.whatWeThink)}</p>` : ''}
           ${meta.length ? `<p class="font-mono text-sm mt-3">${meta.join('  ·  ')}</p>` : ''}
           ${hits.length ? `<p class="mt-4 border-l-4 border-tomato bg-counter p-3 text-sm"><span class="font-semibold">Heads up:</span> this has ${esc(hits.map(h => h[0]).join(', '))}, and you said to leave out ${esc([...new Set(hits.map(h => h[1]))].join(', '))}. ${editable ? 'Write this version again, or cross it out below.' : 'Leave it out when you cook.'}</p>` : ''}
-          ${b.feedback ? `<p class="mt-3 text-sm"><span class="font-semibold">${b.feedback.by === 'cook' ? 'The cook rated it' : 'You rated it'}</span> ${b.feedback.closeness}% · ${esc(closeWord(b.feedback.closeness))}</p>` : ''}
+          ${b.feedback ? `<p class="mt-3 text-sm"><span class="font-semibold">${b.feedback.from ? esc(b.feedback.from) + ' rated it' : b.feedback.by === 'cook' ? 'The cook rated it' : b.feedback.by === 'friend' ? 'Someone else rated it' : 'You rated it'}</span> ${b.feedback.closeness}% · ${esc(closeWord(b.feedback.closeness))}</p>` : ''}
 
           ${b.n > 1 && list(r.changes).length ? `<div class="mt-6">${ticketHead(`Changes since version ${b.n - 1}`)}<ul class="text-[15px]">${list(r.changes).map(c => `<li class="grid grid-cols-[1rem_1fr] gap-2 py-1"><span class="text-tomato font-bold">/</span><span>${esc(c)}</span></li>`).join('')}</ul></div>` : ''}
 
           <div class="mt-6">
             ${ticketHead('Ingredients')}
-            ${controls}
+            ${shared ? '' : controls}
             ${guesses ? `<p class="text-[13px] text-mute -mt-1">${guesses} ${guesses === 1 ? 'guess' : 'guesses'}. These are the most likely to be wrong.${editable ? ' Say yes or no if you know.' : ''}</p>` : ''}
             ${editable ? `<p class="text-[13px] text-mute">Tap anything that shouldn't be there.</p>` : ''}
             <div class="text-[15px]">${ingHtml}</div>
@@ -919,23 +1009,79 @@ ${SCHEMA(true)}`;
 
           <div class="mt-7">${ticketHead('Method')}<ol class="text-[15px]">${steps}</ol></div>
           ${r.chefTip ? `<p class="mt-7 border-2 border-ink p-4 text-[15px]"><span class="cond font-extrabold uppercase">Tip:</span> ${esc(fmtTemps(r.chefTip))}</p>` : ''}
-          <div class="grid grid-cols-2 gap-2 mt-5">
+          ${shared ? '' : `<div class="grid grid-cols-2 gap-2 mt-5">
             <button class="send-btn h-12 bg-ink text-paper font-semibold active:bg-tomato">Send recipe</button>
             <button class="copy-btn h-12 border-2 border-ink font-semibold active:bg-ink active:text-paper">Copy</button>
-          </div>
+          </div>`}
         </div>
         <div class="perf-b bg-paper"></div>
       </article>`;
   }
 
+  function bindFeedback(onClose) {
+    const close = $('fb-close');
+    paintRange(close, '#e3341b');
+    close.oninput = () => { draft.closeness = +close.value; saveDraft(); $('fb-close-v').textContent = close.value + '%'; $('fb-close-w').textContent = closeWord(+close.value); paintRange(close, '#e3341b'); onClose(); };
+    document.querySelectorAll('.seg:not(.seg-by):not(.seg-ctl) button').forEach(btn => btn.onclick = () => {
+      draft.adjust[btn.dataset.k] = +btn.dataset.v; saveDraft();
+      btn.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === btn));
+    });
+    $('fb-notes').oninput = e => { draft.notes = e.target.value; saveDraft(); };
+    const renderWrong = () => {
+      const el = $('fb-wrong');
+      const lines = [];
+      if (draft.wrong.length) lines.push('Not in it: ' + draft.wrong.join(', '));
+      if (draft.confirmed.length) lines.push('Yes, it has: ' + draft.confirmed.join(', '));
+      el.textContent = lines.join('. ');
+      saveDraft();
+      el.classList.toggle('hidden', !lines.length);
+    };
+    renderWrong();
+    document.querySelectorAll('.ing-btn').forEach(btn => btn.onclick = () => {
+      const item = btn.dataset.item;
+      draft.wrong = draft.wrong.includes(item) ? draft.wrong.filter(x => x !== item) : [...draft.wrong, item];
+      const on = draft.wrong.includes(item);
+      btn.setAttribute('aria-pressed', on);
+      btn.closest('.ing').dataset.wrong = on;
+      const flag = btn.querySelector('.nf');
+      if (on && !flag) btn.insertAdjacentHTML('beforeend', '<span class="nf block text-[13px] text-tomato font-semibold">Not in it</span>');
+      if (!on && flag) flag.remove();
+      renderWrong();
+    });
+    document.querySelectorAll('.guess-btn').forEach(btn => btn.onclick = () => {
+      const item = btn.dataset.item, ans = btn.dataset.ans;
+      const was = btn.getAttribute('aria-pressed') === 'true';
+      draft.wrong = draft.wrong.filter(x => x !== item);
+      draft.confirmed = draft.confirmed.filter(x => x !== item);
+      if (!was) (ans === 'yes' ? draft.confirmed : draft.wrong).push(item);
+      const li = btn.closest('.ing');
+      li.querySelectorAll('.guess-btn').forEach(x => x.setAttribute('aria-pressed', !was && x === btn));
+      li.dataset.wrong = draft.wrong.includes(item);
+      renderWrong();
+    });
+  }
+
   function feedbackPanel(d, b) {
-    const sub = d.mode === 'still' ? (d.taster ? 'Best if they taste it. Next best, taste it next to theirs.' : 'Taste it next to theirs if you can.')
+    const sub = d.shared ? "You know how it should taste. Be honest, it's the only way it gets better."
+      : d.mode === 'still' ? (d.taster ? 'Best if they taste it. Next best, taste it next to theirs.' : 'Taste it next to theirs if you can.')
       : d.mode === 'love' ? 'Taste it next to the real one if you can.' : 'Compare it to how you remember it.';
+    const askLabel = d.mode === 'still' ? 'Send it to the cook to rate' : 'Ask someone else to rate it';
     return `
       <section id="fb" class="mb-6">
-        ${sectionHead('Made it? How was it?')}
+        ${sectionHead(d.shared ? 'How close is it?' : 'Made it? How was it?')}
         <p class="text-sm text-mute mb-4">${sub}</p>
-        ${d.mode === 'still' && d.taster ? `
+        ${d.shared ? `
+        <div class="bg-paper border border-line p-4 mb-3">
+          <label for="fb-from" class="font-semibold text-[17px] block mb-1">Your name</label>
+          <input id="fb-from" class="field" maxlength="40" placeholder="So they know who it's from" value="${esc(draft.from || '')}" />
+        </div>` : ''}
+        ${!d.shared ? `
+        <div class="border border-dashed border-line p-4 mb-3">
+          <p class="font-semibold">Not the one tasting it?</p>
+          <p class="text-[13px] text-mute mb-3">Send this version as a link. They rate it on their phone, no app or account needed, and send it back.</p>
+          <button type="button" id="askBtn" class="h-11 px-4 border-2 border-ink font-semibold active:bg-ink active:text-paper">${askLabel}</button>
+        </div>` : ''}
+        ${!d.shared && d.mode === 'still' && d.taster ? `
         <div class="bg-paper border border-line p-4 mb-3">
           <p class="font-semibold text-[17px] mb-2">Who's rating?</p>
           <div class="seg seg-by grid grid-cols-2 gap-1" role="group" aria-label="Who's rating">
@@ -971,7 +1117,7 @@ ${SCHEMA(true)}`;
           <label for="fb-notes" class="font-semibold text-[17px] block">What else was off?</label>
           <p class="text-[13px] text-mute mb-2">Or tap the mic on your keyboard and just say it.</p>
           <p id="fb-wrong" class="text-[13px] text-tomato mb-2 hidden"></p>
-          <textarea id="fb-notes" class="field h-28" maxlength="1500" placeholder="e.g. salad should be fresh, not pickled. Skin needs to be crispier.">${esc(draft.notes)}</textarea>
+          <textarea id="fb-notes" class="field h-28" maxlength="1500" placeholder="${d.shared ? 'e.g. I never use paprika. Needs more thyme. Cook the onions longer.' : 'e.g. salad should be fresh, not pickled. Skin needs to be crispier.'}">${esc(draft.notes)}</textarea>
         </div>
       </section>`;
   }
@@ -1117,7 +1263,7 @@ ${SCHEMA(true)}`;
 
     setSecondary('Back', homeView);
     if (canFeedback) {
-      const commit = () => { b.feedback = { closeness: draft.closeness, adjust: { ...draft.adjust }, wrong: [...draft.wrong], confirmed: [...draft.confirmed], notes: draft.notes.trim(), by: draft.by }; };
+      const commit = () => { b.feedback = { closeness: draft.closeness, adjust: { ...draft.adjust }, wrong: [...draft.wrong], confirmed: [...draft.confirmed], notes: draft.notes.trim(), by: draft.by, ...(draft.from ? { from: draft.from } : {}) }; };
       document.querySelectorAll('.seg-by button').forEach(btn => btn.onclick = () => {
         draft.by = btn.dataset.by; saveDraft();
         btn.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === btn));
@@ -1134,46 +1280,8 @@ ${SCHEMA(true)}`;
           });
         }
       };
-      const close = $('fb-close');
-      paintRange(close, '#e3341b');
-      close.oninput = () => { draft.closeness = +close.value; saveDraft(); $('fb-close-v').textContent = close.value + '%'; $('fb-close-w').textContent = closeWord(+close.value); paintRange(close, '#e3341b'); updateActions(); };
-      document.querySelectorAll('.seg:not(.seg-by):not(.seg-ctl) button').forEach(btn => btn.onclick = () => {
-        draft.adjust[btn.dataset.k] = +btn.dataset.v; saveDraft();
-        btn.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === btn));
-      });
-      $('fb-notes').oninput = e => { draft.notes = e.target.value; saveDraft(); };
-      const renderWrong = () => {
-        const el = $('fb-wrong');
-        const lines = [];
-        if (draft.wrong.length) lines.push('Not in it: ' + draft.wrong.join(', '));
-        if (draft.confirmed.length) lines.push('Yes, it has: ' + draft.confirmed.join(', '));
-        el.textContent = lines.join('. ');
-        saveDraft();
-        el.classList.toggle('hidden', !lines.length);
-      };
-      renderWrong();
-      document.querySelectorAll('.ing-btn').forEach(btn => btn.onclick = () => {
-        const item = btn.dataset.item;
-        draft.wrong = draft.wrong.includes(item) ? draft.wrong.filter(x => x !== item) : [...draft.wrong, item];
-        const on = draft.wrong.includes(item);
-        btn.setAttribute('aria-pressed', on);
-        btn.closest('.ing').dataset.wrong = on;
-        const flag = btn.querySelector('.nf');
-        if (on && !flag) btn.insertAdjacentHTML('beforeend', '<span class="nf block text-[13px] text-tomato font-semibold">Not in it</span>');
-        if (!on && flag) flag.remove();
-        renderWrong();
-      });
-      document.querySelectorAll('.guess-btn').forEach(btn => btn.onclick = () => {
-        const item = btn.dataset.item, ans = btn.dataset.ans;
-        const was = btn.getAttribute('aria-pressed') === 'true';
-        draft.wrong = draft.wrong.filter(x => x !== item);
-        draft.confirmed = draft.confirmed.filter(x => x !== item);
-        if (!was) (ans === 'yes' ? draft.confirmed : draft.wrong).push(item);
-        const li = btn.closest('.ing');
-        li.querySelectorAll('.guess-btn').forEach(x => x.setAttribute('aria-pressed', !was && x === btn));
-        li.dataset.wrong = draft.wrong.includes(item);
-        renderWrong();
-      });
+      bindFeedback(updateActions);
+      if ($('askBtn')) $('askBtn').onclick = e => askSomeone(d, b, e.target, e.target.textContent);
       updateActions();
     } else if (!isLatest) {
       setPrimary(`Go to version ${latest.n}`, () => { dishView(d.id); window.scrollTo({ top: 0, behavior: 'smooth' }); });
@@ -1191,6 +1299,7 @@ ${SCHEMA(true)}`;
     fromPop = true;
     try {
       if (st.v === 'dish' && getDish(st.id)) dishView(st.id, st.n || undefined);
+      else if (st.v === 'rate' && st.p) rateView(st.p);
       else if (st.v === 'new') newView(st.mode);
       else if (st.v === 'pick') pickView();
       else homeView();
@@ -1209,8 +1318,9 @@ ${SCHEMA(true)}`;
       }
       if (moved) save();
     }
-    homeView();
+    if (!routeHash()) homeView();
   })();
+  window.addEventListener('hashchange', () => { if (!busy) routeHash(); });
 }
 </script>
 </body>
