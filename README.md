@@ -1,6 +1,6 @@
 # Ghost Plate
 
-Recreate a dish you can't get anymore (a relative's cooking, a closed restaurant, street food from a trip) by cooking it in batches.
+Recreate a dish from memory. Describe it, cook the recipe, say what was off, and try again until it tastes right.
 
 1. Describe the memory, add a photo if you have one, and rate how strong each flavor was.
 2. Cook batch 1. Every ingredient is marked as from your memory, the photo, tradition, or a guess.

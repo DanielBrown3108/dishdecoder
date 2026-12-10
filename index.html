@@ -62,7 +62,7 @@
       <button id="homeBtn" class="text-left" aria-label="Ghost Plate home">
         <span class="cond font-black text-[44px] leading-[.9] tracking-tight uppercase block">Ghost<br />Plate</span>
       </button>
-      <p class="text-sm text-mute text-right leading-snug max-w-[12rem]">The dish you can't get anymore. Cooked again, batch by batch.</p>
+      <p class="text-sm text-mute text-right leading-snug max-w-[12rem]">Recreate a dish from memory.</p>
     </header>
     <div id="error" role="alert" class="hidden border-l-4 border-tomato bg-paper text-sm p-3 mb-6"></div>
     <div id="view"></div>
@@ -83,31 +83,31 @@
 {
   // ---------------- Constants ----------------
   const FLAVORS = [
-    { key: 'umami',     label: 'Umami',     hint: 'savoury, brothy, meaty depth' },
-    { key: 'acidity',   label: 'Acidity',   hint: 'citrus, vinegar, brightness' },
-    { key: 'sweetness', label: 'Sweetness', hint: 'sugar, caramel, honey' },
-    { key: 'heat',      label: 'Heat',      hint: 'chilli, pepper, burn' },
-    { key: 'smokiness', label: 'Smokiness', hint: 'char, grill, smoked spice' },
+    { key: 'umami',     label: 'Umami',     hint: 'savoury, like broth or soy sauce' },
+    { key: 'acidity',   label: 'Acidity',   hint: 'sour, like lime or vinegar' },
+    { key: 'sweetness', label: 'Sweetness', hint: 'sweet' },
+    { key: 'heat',      label: 'Heat',      hint: 'spicy' },
+    { key: 'smokiness', label: 'Smokiness', hint: 'smoky or charred' },
   ];
   const WORDS = ['', 'Barely', 'Barely', 'Light', 'Light', 'Medium', 'Medium', 'Strong', 'Strong', 'Intense', 'Intense'];
   const ADJ = [[-2, 'Much less'], [-1, 'Less'], [0, 'Right'], [1, 'More'], [2, 'Much more']];
   const ADJ_SHORT = { '-2': '− −', '-1': '−', '0': 'Right', '1': '+', '2': '+ +' };
   const SOURCES = {
-    memory: { label: 'Your memory', cls: 'text-ink' },
-    photo: { label: 'Seen in photo', cls: 'text-ink' },
-    traditional: { label: 'Traditional', cls: 'text-mute' },
-    feedback: { label: 'Your feedback', cls: 'text-ink' },
+    memory: { label: 'You said', cls: 'text-ink' },
+    photo: { label: 'In the photo', cls: 'text-ink' },
+    traditional: { label: 'Usual recipe', cls: 'text-mute' },
+    feedback: { label: 'You asked', cls: 'text-ink' },
     guess: { label: 'Guess', cls: 'text-tomato' },
   };
   const STORE = 'ghostplate.v1';
-  const STEPS = ['Reading your memory', 'Checking the tradition', 'Weighing the seasoning', 'Writing the ticket'];
+  const STEPS = ['Writing the recipe'];
   const MODELS = ['gpt-5', 'gpt-4.1', 'gpt-4o'];
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const list = a => Array.isArray(a) ? a : (a ? [a] : []);
   const pad = n => String(n).padStart(2, '0');
-  const closeWord = v => v >= 90 ? "That's it" : v >= 71 ? 'Close' : v >= 46 ? 'Getting warm' : v >= 21 ? 'Same family' : 'Nothing like it';
+  const closeWord = v => v >= 90 ? 'Spot on' : v >= 71 ? 'Close' : v >= 46 ? 'Getting there' : v >= 21 ? 'Not really' : 'Nothing like it';
 
   // ---------------- Storage ----------------
   let dishes = [];
@@ -117,9 +117,9 @@
     catch {
       // Storage full: drop photos from the oldest dishes first, then retry.
       for (const d of [...dishes].sort((a, b) => a.created - b.created)) {
-        if (d.photo) { d.photo = null; try { localStorage.setItem(STORE, JSON.stringify(dishes)); showError('Phone storage was full, so an older photo was removed. Your recipes are safe.'); return true; } catch {} }
+        if (d.photo) { d.photo = null; try { localStorage.setItem(STORE, JSON.stringify(dishes)); showError('Storage was full, so we removed an old photo. Recipes are fine.'); return true; } catch {} }
       }
-      showError('Could not save on this phone. Your browser may be in private mode.');
+      showError("Couldn't save. Are you in a private browsing tab?");
       return false;
     }
   }
@@ -148,7 +148,7 @@
     $('primaryLabel').dataset.idle = $('primaryLabel').textContent;
     let i = 0;
     const show = () => { $('primaryLabel').innerHTML = `${STEPS[i % STEPS.length]}<span class="blink">_</span>`; i++; };
-    show(); stepTimer = setInterval(show, 2200);
+    show();
   }
   const sectionHead = (title, num) => `
     <div class="flex items-baseline justify-between mb-1">
@@ -163,10 +163,10 @@
   // ---------------- Photo ----------------
   const compressImage = (file, maxDim = 1280, quality = 0.85) => new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read that image.'));
+    reader.onerror = () => reject(new Error("Couldn't read that image."));
     reader.onload = () => {
       const img = new Image();
-      img.onerror = () => reject(new Error('That image format is not supported. Try a JPEG or PNG.'));
+      img.onerror = () => reject(new Error("Can't open that image. Try a JPG or PNG."));
       img.onload = () => {
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
         const c = document.createElement('canvas');
@@ -195,7 +195,7 @@
     return null;
   }
   async function askAI(prompt, image) {
-    if (typeof puter === 'undefined') throw new Error('Puter.js did not load. Check your connection and reload.');
+    if (typeof puter === 'undefined') throw new Error("Couldn't connect. Check your internet and reload.");
     for (const model of MODELS) {
       try {
         const resp = image ? await puter.ai.chat(prompt, image, false, { model }) : await puter.ai.chat(prompt, false, { model });
@@ -214,20 +214,21 @@
 2. The flavor ratings describe how strong each sensation was in the diner's memory. They are NOT instructions to add an ingredient for that flavor. Reach the right intensity by adjusting amounts of ingredients that genuinely belong in this dish. Never add something like miso, honey, paprika, liquid smoke or fish sauce just to hit a rating; add it only if the dish traditionally has it, the diner mentioned it, or the photo clearly shows it.
 3. Every ingredient needs a "source": "memory" (the diner described it), "photo" (clearly visible), "traditional" (standard in this named dish), "feedback" (the diner asked for it in a later batch) or "guess". Keep guesses to a minimum and give each a short "why".
 4. Group ingredients by the part of the plate they belong to with "component" (for example "Fish", "Salad", "Sauce", "Rice"). Describe each component exactly as the diner remembers it; if they say a part is fresh, raw or plain, keep it that way.
-5. The diner's notes and corrections are ground truth and override the photo, tradition and your own guesses.`;
+5. The diner's notes and corrections are ground truth and override the photo, tradition and your own guesses.
+Writing style: write like a home cook texting a friend. Short, plain sentences. No marketing or food-magazine words (no "elevate", "perfect", "delightful", "symphony", "burst of flavor", "elevated", "vibrant", "rich tapestry"), no exclamation marks, no emoji. Steps should say exactly what to do, with times and heat levels.`;
 
   const SCHEMA = (withChanges) => `Respond with ONLY valid JSON (no markdown fences, no commentary) in exactly this shape:
 {
   "dishName": "string",
-  "whatWeThink": "1-2 sentences: what this dish most likely is and the main evidence",
+  "whatWeThink": "one short plain sentence: what you think it is and why",
   "servings": "e.g. 2",
   "totalTime": "e.g. 45 min",
   "difficulty": "Easy | Medium | Hard",${withChanges ? `
   "changes": ["each specific change from the previous batch and which piece of feedback it answers"],` : ''}
-  "flavorNotes": ["2-4 short notes on how the remembered flavor levels are built with these ingredients"],
+  "flavorNotes": ["2-3 short notes on which ingredients give which flavor"],
   "ingredients": [{"item": "name", "amount": "quantity with unit", "component": "part of the plate", "source": "memory | photo | traditional | feedback | guess", "why": "required for guess, otherwise optional"}],
   "instructions": ["clear step-by-step home instructions"],
-  "chefTip": "one tip for matching the memory"
+  "chefTip": "one short practical tip"
 }`;
 
   function memoryBlock(d) {
@@ -297,7 +298,7 @@ ${SCHEMA(true)}`;
       const prompt = d.batches.length ? nextPrompt(d) : firstPrompt(d);
       const text = extractText(await askAI(prompt, d.photo));
       const recipe = parseJSON(text);
-      if (!recipe || !list(recipe.ingredients).length) throw new Error('The recipe came back in a format we could not read. Try again.');
+      if (!recipe || !list(recipe.ingredients).length) throw new Error("Something went wrong reading the recipe. Try again.");
       d.batches.push({ n: d.batches.length + 1, created: Date.now(), recipe, feedback: null });
       d.updated = Date.now();
       save();
@@ -309,7 +310,7 @@ ${SCHEMA(true)}`;
     } catch (err) {
       console.error(err);
       setBusy(false);
-      showError('Could not write the batch: ' + (err?.error?.message || err?.message || String(err)));
+      showError("Couldn't get the recipe: " + (err?.error?.message || err?.message || String(err)));
       return false;
     }
   }
@@ -324,7 +325,7 @@ ${SCHEMA(true)}`;
     const card = d => {
       const fbs = d.batches.filter(b => b.feedback).map(b => b.feedback.closeness);
       const best = fbs.length ? Math.max(...fbs) : null;
-      const status = d.found ? `Found on batch ${d.found}` : d.batches.length ? `Batch ${d.batches.length}${best !== null ? ` · best ${best}%` : ' · not tasted yet'}` : 'No batches yet';
+      const status = d.found ? `Got it on version ${d.found}` : d.batches.length ? `Version ${d.batches.length}${best !== null ? ` · best ${best}%` : ' · not tried yet'}` : 'No recipe yet';
       const name = d.batches.at(-1)?.recipe?.dishName || d.memory.name || 'Unnamed dish';
       return `
         <button data-id="${esc(d.id)}" class="dish-card w-full text-left bg-paper border border-line p-4 active:border-ink flex gap-4 items-center">
@@ -338,14 +339,14 @@ ${SCHEMA(true)}`;
         </button>`;
     };
     $('view').innerHTML = sorted.length ? `
-      ${sectionHead('Your ghost plates')}
-      <p class="text-sm text-mute mb-4">Tap one to keep cooking toward it.</p>
+      ${sectionHead('Your dishes')}
+      <div class="mb-3"></div>
       <div class="space-y-2">${sorted.map(card).join('')}</div>` : `
       <section class="bg-paper border border-line p-5">
-        <h2 class="cond font-black text-[34px] leading-[.95] uppercase">The dish you can't get anymore.</h2>
-        <p class="mt-3">Grandma's stew. The sauce from a place that closed. Street food from a trip years ago. Describe it, cook what we write, then tell us how close it was. Each batch changes only what you said was off, until it tastes right.</p>
+        <h2 class="cond font-black text-[34px] leading-[.95] uppercase">Miss a dish?</h2>
+        <p class="mt-3">Tell us what you remember about it and we'll write a recipe. You cook it and tell us what was off. We fix the recipe, you try again.</p>
         <ol class="mt-5 space-y-3">
-          ${[['Describe it', 'What you remember: smells, textures, what was on the plate. A photo helps if you have one.'], ['Cook batch 1', 'Every ingredient is marked as yours, traditional, or a guess.'], ['Taste and correct', 'Say how close it was, nudge each flavor, strike anything that does not belong.'], ['Repeat', 'Stop when it tastes like you remember.']].map((s, i) => `
+          ${[['Describe it', 'Name, where you had it, what was on the plate. Add a photo if you have one.'], ['Cook the first version', 'Each ingredient shows where it came from: you, the photo, the usual recipe, or a guess.'], ['Say what was off', "Too salty, not spicy enough, shouldn't have vinegar. Whatever it was."], ['Try again', 'Keep going until it tastes right.']].map((s, i) => `
             <li class="grid grid-cols-[2.25rem_1fr] gap-2">
               <span class="cond font-black text-3xl leading-none text-tomato">${i + 1}</span>
               <span><span class="font-semibold">${s[0]}.</span> <span class="text-mute">${s[1]}</span></span>
@@ -354,7 +355,7 @@ ${SCHEMA(true)}`;
       </section>`;
     document.querySelectorAll('.dish-card').forEach(b => b.onclick = () => dishView(b.dataset.id));
     setSecondary(null);
-    setPrimary('New ghost plate', newView);
+    setPrimary('Add a dish', newView);
   }
 
   function newView() {
@@ -363,8 +364,8 @@ ${SCHEMA(true)}`;
     let photo = null;
     $('view').innerHTML = `
       <section class="mb-8">
-        ${sectionHead('The memory', '01')}
-        <p class="text-sm text-mute mb-4">Fill in what you can. The more you remember, the closer batch 1 will be.</p>
+        ${sectionHead('What do you remember?', '01')}
+        <p class="text-sm text-mute mb-4">Fill in whatever you can.</p>
         <label class="block font-semibold mb-1" for="m-name">What was it called? <span class="font-normal text-mute">(if you know)</span></label>
         <input id="m-name" class="field mb-4" maxlength="120" placeholder="e.g. escovitch fish" />
         <label class="block font-semibold mb-1" for="m-place">Where did you have it, or who made it?</label>
@@ -372,12 +373,12 @@ ${SCHEMA(true)}`;
         <label class="block font-semibold mb-1" for="m-when">When? <span class="font-normal text-mute">(optional)</span></label>
         <input id="m-when" class="field mb-4" maxlength="80" placeholder="e.g. Sunday lunches in the 90s" />
         <label class="block font-semibold mb-1" for="m-desc">Describe it</label>
-        <textarea id="m-desc" class="field h-36 mb-1" maxlength="2000" placeholder="What was on the plate, colours, smells, textures, what it came with. Anything you are sure it did NOT have helps too, e.g. 'the salad was fresh, not pickled'."></textarea>
+        <textarea id="m-desc" class="field h-36 mb-1" maxlength="2000" placeholder="What was on the plate, how it smelled and tasted, what it came with. Mention anything it definitely didn't have, too."></textarea>
       </section>
 
       <section class="mb-8">
-        ${sectionHead('A photo', '02')}
-        <p class="text-sm text-mute mb-3">Optional. An old photo, or a picture of something close.</p>
+        ${sectionHead('Photo', '02')}
+        <p class="text-sm text-mute mb-3">Optional. Doesn't have to be the exact dish.</p>
         <div id="m-preview" class="hidden relative aspect-[4/3] bg-paper border border-line overflow-hidden mb-2">
           <img id="m-img" alt="Your photo" class="absolute inset-0 w-full h-full object-cover" />
           <button id="m-clear" class="absolute top-2 right-2 bg-ink text-paper text-sm px-3 h-9">Remove</button>
@@ -396,7 +397,7 @@ ${SCHEMA(true)}`;
 
       <section class="mb-6">
         ${sectionHead('How strong was each flavor?', '03')}
-        <p class="text-sm text-mute mb-4">As you remember it. This sets amounts; it will not add ingredients that do not belong.</p>
+        <p class="text-sm text-mute mb-4">Your best guess. 1 is barely there, 10 is a lot.</p>
         <div class="divide-y divide-line border-y border-line">
           ${FLAVORS.map(f => `
             <div class="py-3">
@@ -425,10 +426,10 @@ ${SCHEMA(true)}`;
     $('m-clear').onclick = () => { photo = null; $('m-preview').classList.add('hidden'); };
 
     setSecondary('Cancel', homeView);
-    setPrimary('Write batch 1', () => {
+    setPrimary('Get the first recipe', () => {
       if (busy) return;
       const memory = { name: $('m-name').value.trim(), place: $('m-place').value.trim(), when: $('m-when').value.trim(), description: $('m-desc').value.trim() };
-      if (!memory.name && !memory.description && !photo) return showError('Give it a name, a description or a photo so there is something to start from.');
+      if (!memory.name && !memory.description && !photo) return showError('Add a name, a description or a photo first.');
       const d = { id: 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), created: Date.now(), updated: Date.now(), memory, photo,
         flavors: Object.fromEntries(FLAVORS.map(f => [f.key, +$('s-' + f.key).value])), batches: [], found: null };
       dishes.push(d);
@@ -479,27 +480,27 @@ ${SCHEMA(true)}`;
         <div class="perf bg-paper"></div>
         <div class="bg-paper px-5 pb-6">
           <div class="flex justify-between font-mono text-xs text-mute pt-2 pb-4 border-b border-dashed border-line">
-            <span>BATCH ${pad(b.n)}</span><span>${esc(when)}</span>
+            <span>VERSION ${b.n}</span><span>${esc(when)}</span>
           </div>
           ${b.n === 1 && d.photo ? `<img src="${d.photo}" alt="" class="w-full aspect-[16/10] object-cover mt-4" />` : ''}
           <h2 class="cond font-black text-[40px] leading-[.95] uppercase mt-4 [text-wrap:balance]">${esc(r.dishName || d.memory.name || 'Your dish')}</h2>
           ${r.whatWeThink ? `<p class="text-mute mt-2">${esc(r.whatWeThink)}</p>` : ''}
           ${meta.length ? `<p class="font-mono text-sm mt-3">${meta.join('  ·  ')}</p>` : ''}
-          ${b.feedback ? `<p class="mt-3 text-sm"><span class="font-semibold">You tasted it:</span> ${b.feedback.closeness}% · ${esc(closeWord(b.feedback.closeness))}</p>` : ''}
+          ${b.feedback ? `<p class="mt-3 text-sm"><span class="font-semibold">You rated it</span> ${b.feedback.closeness}% · ${esc(closeWord(b.feedback.closeness))}</p>` : ''}
 
-          ${list(r.changes).length ? `<div class="mt-6">${ticketHead(`What changed from batch ${pad(b.n - 1)}`)}<ul class="text-[15px]">${list(r.changes).map(c => `<li class="grid grid-cols-[1rem_1fr] gap-2 py-1"><span class="text-tomato font-bold">/</span><span>${esc(c)}</span></li>`).join('')}</ul></div>` : ''}
+          ${list(r.changes).length ? `<div class="mt-6">${ticketHead(`Changes since version ${b.n - 1}`)}<ul class="text-[15px]">${list(r.changes).map(c => `<li class="grid grid-cols-[1rem_1fr] gap-2 py-1"><span class="text-tomato font-bold">/</span><span>${esc(c)}</span></li>`).join('')}</ul></div>` : ''}
 
           <div class="mt-6">
             ${ticketHead('Ingredients')}
-            ${guesses ? `<p class="text-[13px] text-mute -mt-1">${guesses} marked <span class="text-tomato">Guess</span>: check these first.</p>` : ''}
-            ${editable ? '<p class="text-[13px] text-mute">Tap anything that should not be in it.</p>' : ''}
+            ${guesses ? `<p class="text-[13px] text-mute -mt-1">${guesses} ${guesses === 1 ? 'guess' : 'guesses'}. These are the most likely to be wrong.</p>` : ''}
+            ${editable ? `<p class="text-[13px] text-mute">Tap anything that shouldn't be there.</p>` : ''}
             <div class="text-[15px]">${ingHtml}</div>
           </div>
 
-          ${list(r.flavorNotes).length ? `<div class="mt-7">${ticketHead('How the flavor is built')}<ul class="text-[15px]">${list(r.flavorNotes).map(s => `<li class="grid grid-cols-[1rem_1fr] gap-2 py-1"><span class="text-tomato font-bold">/</span><span>${esc(s)}</span></li>`).join('')}</ul></div>` : ''}
+          ${list(r.flavorNotes).length ? `<div class="mt-7">${ticketHead('Flavor notes')}<ul class="text-[15px]">${list(r.flavorNotes).map(s => `<li class="grid grid-cols-[1rem_1fr] gap-2 py-1"><span class="text-tomato font-bold">/</span><span>${esc(s)}</span></li>`).join('')}</ul></div>` : ''}
 
           <div class="mt-7">${ticketHead('Method')}<ol class="text-[15px]">${steps}</ol></div>
-          ${r.chefTip ? `<p class="mt-7 border-2 border-ink p-4 text-[15px]"><span class="cond font-extrabold uppercase">From the pass:</span> ${esc(r.chefTip)}</p>` : ''}
+          ${r.chefTip ? `<p class="mt-7 border-2 border-ink p-4 text-[15px]"><span class="cond font-extrabold uppercase">Tip:</span> ${esc(r.chefTip)}</p>` : ''}
           <button class="copy-btn mt-5 w-full h-12 border-2 border-ink font-semibold active:bg-ink active:text-paper">Copy recipe</button>
         </div>
         <div class="perf-b bg-paper"></div>
@@ -509,8 +510,8 @@ ${SCHEMA(true)}`;
   function feedbackPanel(b) {
     return `
       <section id="fb" class="mb-6">
-        ${sectionHead(`Cooked batch ${pad(b.n)}?`)}
-        <p class="text-sm text-mute mb-4">Taste it against your memory. Only what you flag will change.</p>
+        ${sectionHead('Made it? How was it?')}
+        <p class="text-sm text-mute mb-4">Compare it to how you remember it.</p>
 
         <div class="bg-paper border border-line p-4 mb-3">
           <div class="flex items-end justify-between">
@@ -518,11 +519,11 @@ ${SCHEMA(true)}`;
             <div class="text-right"><span id="fb-close-v" class="cond font-black text-4xl leading-none tabular-nums">${draft.closeness}%</span><span id="fb-close-w" class="block text-[13px] text-mute">${closeWord(draft.closeness)}</span></div>
           </div>
           <input id="fb-close" type="range" min="0" max="100" step="5" value="${draft.closeness}" />
-          <div class="flex justify-between text-[13px] text-mute -mt-1"><span>Nothing like it</span><span>That's it</span></div>
+          <div class="flex justify-between text-[13px] text-mute -mt-1"><span>Nothing like it</span><span>Spot on</span></div>
         </div>
 
         <div class="bg-paper border border-line p-4 mb-3">
-          <p class="font-semibold text-[17px] mb-2">Each flavor compared to your memory</p>
+          <p class="font-semibold text-[17px] mb-2">Each flavor</p>
           <div class="space-y-3">
             ${FLAVORS.map(f => `
               <div>
@@ -532,13 +533,13 @@ ${SCHEMA(true)}`;
                 </div>
               </div>`).join('')}
           </div>
-          <p class="text-[13px] text-mute mt-2">− less · Right · + more</p>
+          <p class="text-[13px] text-mute mt-2">− needs less · + needs more</p>
         </div>
 
         <div class="bg-paper border border-line p-4">
           <label for="fb-notes" class="font-semibold text-[17px] block mb-1">What else was off?</label>
           <p id="fb-wrong" class="text-[13px] text-tomato mb-2 hidden"></p>
-          <textarea id="fb-notes" class="field h-28" maxlength="1500" placeholder="e.g. the salad isn't pickled, it's fresh. The fish skin should be crispier.">${esc(draft.notes)}</textarea>
+          <textarea id="fb-notes" class="field h-28" maxlength="1500" placeholder="e.g. salad should be fresh, not pickled. Skin needs to be crispier.">${esc(draft.notes)}</textarea>
         </div>
       </section>`;
   }
@@ -556,9 +557,9 @@ ${SCHEMA(true)}`;
     if (!d) return homeView();
     const latest = d.batches.at(-1);
     if (!latest) {
-      $('view').innerHTML = `<p class="text-mute">No batch written yet for this dish.</p>`;
+      $('view').innerHTML = `<p class="text-mute">No recipe yet for this dish.</p>`;
       setSecondary('Back', homeView);
-      setPrimary('Write batch 1', () => !busy && writeBatch(d));
+      setPrimary('Get the first recipe', () => !busy && writeBatch(d));
       return;
     }
     hideError();
@@ -574,7 +575,7 @@ ${SCHEMA(true)}`;
       const on = x === b;
       const hot = v !== null && v >= 90;
       return `<button data-n="${x.n}" class="stub shrink-0 w-16 border ${on ? 'border-ink bg-paper' : 'border-line'} px-2 py-1.5 text-left" aria-current="${on}">
-        <span class="block font-mono text-[11px] text-mute">B${pad(x.n)}</span>
+        <span class="block font-mono text-[11px] text-mute">V${x.n}</span>
         <span class="block cond font-black text-xl leading-none ${hot ? 'text-tomato' : ''}">${v === null ? '—' : v + '%'}</span>
         <span class="block h-1 mt-1 bg-line"><span class="block h-full ${hot ? 'bg-tomato' : 'bg-ink'}" style="width:${v || 0}%"></span></span>
       </button>`;
@@ -585,15 +586,15 @@ ${SCHEMA(true)}`;
         <p class="text-[13px] text-mute">${esc([d.memory.place, d.memory.when].filter(Boolean).join(' · ') || 'From memory')}</p>
         <button id="delBtn" class="text-[13px] text-mute underline underline-offset-2 shrink-0">Delete</button>
       </div>
-      ${d.found ? `<div class="bg-ink text-paper p-4 mb-4"><p class="cond font-black text-2xl uppercase leading-none">Found it.</p><p class="text-sm mt-1 text-[#cfc8be]">Batch ${pad(d.found)} tasted like the memory. <button id="unfound" class="underline underline-offset-2">Keep refining</button></p></div>` : ''}
-      <div class="flex gap-2 overflow-x-auto pb-2 mb-4" aria-label="Batches">${stubs}</div>
+      ${d.found ? `<div class="bg-ink text-paper p-4 mb-4"><p class="cond font-black text-2xl uppercase leading-none">Got it</p><p class="text-sm mt-1 text-[#cfc8be]">Version ${d.found} tasted right. <button id="unfound" class="underline underline-offset-2">Keep tweaking</button></p></div>` : ''}
+      <div class="flex gap-2 overflow-x-auto pb-2 mb-4" aria-label="Versions">${stubs}</div>
       ${ticket(d, b, canFeedback)}
       ${canFeedback ? feedbackPanel(b) : ''}`;
 
     document.querySelectorAll('.stub').forEach(s => s.onclick = () => { dishView(d.id, +s.dataset.n); window.scrollTo({ top: 0, behavior: 'smooth' }); });
     document.querySelector('.copy-btn').onclick = (e) => {
       navigator.clipboard?.writeText(recipeText(b.recipe)).then(() => { e.target.textContent = 'Copied'; setTimeout(() => e.target.textContent = 'Copy recipe', 1800); })
-        .catch(() => showError('Copy failed: your browser blocked clipboard access.'));
+        .catch(() => showError("Couldn't copy. Your browser blocked it."));
     };
     let armed = false;
     $('delBtn').onclick = () => {
@@ -612,9 +613,9 @@ ${SCHEMA(true)}`;
       const commit = () => { b.feedback = { closeness: draft.closeness, adjust: { ...draft.adjust }, wrong: [...draft.wrong], notes: draft.notes.trim() }; };
       const updateActions = () => {
         if (draft.closeness >= 90) {
-          setPrimary("That's it: save it", () => { commit(); d.found = b.n; d.updated = Date.now(); draft = null; save(); dishView(d.id); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+          setPrimary('This is it', () => { commit(); d.found = b.n; d.updated = Date.now(); draft = null; save(); dishView(d.id); window.scrollTo({ top: 0, behavior: 'smooth' }); });
         } else {
-          setPrimary(`Write batch ${b.n + 1}`, async () => {
+          setPrimary(`Get version ${b.n + 1}`, async () => {
             if (busy) return;
             commit(); save();
             const ok = await writeBatch(d);
@@ -649,11 +650,11 @@ ${SCHEMA(true)}`;
       });
       updateActions();
     } else if (!isLatest) {
-      setPrimary(`Go to batch ${pad(latest.n)}`, () => { dishView(d.id); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+      setPrimary(`Go to version ${latest.n}`, () => { dishView(d.id); window.scrollTo({ top: 0, behavior: 'smooth' }); });
     } else if (d.found) {
-      setPrimary('All ghost plates', homeView);
+      setPrimary('All dishes', homeView);
     } else {
-      setPrimary(`Write batch ${b.n + 1}`, () => !busy && writeBatch(d));
+      setPrimary(`Get version ${b.n + 1}`, () => !busy && writeBatch(d));
     }
   }
 
