@@ -1,7 +1,7 @@
 {
   "name": "Ghost Plate",
   "short_name": "Ghost Plate",
-  "description": "Recreate a dish from memory.",
+  "description": "Get a dish right at home.",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#f4f1ec",
