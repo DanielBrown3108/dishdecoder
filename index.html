@@ -234,6 +234,7 @@
 3. Every ingredient needs a "source": "memory" (the diner described it), "photo" (clearly visible), "traditional" (standard in this named dish), "feedback" (the diner asked for it in a later batch), "cook" (the person who makes the real dish said it), "notes" (from written notes or a recipe card) or "guess". Keep guesses to a minimum and give each a short "why".
 4. Group ingredients by the part of the plate they belong to with "component" (for example "Fish", "Salad", "Sauce", "Rice"). Describe each component exactly as the diner remembers it; if they say a part is fresh, raw or plain, keep it that way.
 5. The diner's notes and corrections are ground truth and override the photo, tradition and your own guesses.
+Safety: for meat, poultry, fish and eggs, give a safe internal temperature or a clear doneness check, and never drop a safety step because of feedback.
 Writing style: write like a home cook texting a friend. Short, plain sentences. No marketing or food-magazine words (no "elevate", "perfect", "delightful", "symphony", "burst of flavor", "elevated", "vibrant", "rich tapestry"), no exclamation marks, no emoji. Steps should say exactly what to do, with times and heat levels.`;
 
   const SCHEMA = (withChanges) => `Respond with ONLY valid JSON (no markdown fences, no commentary) in exactly this shape:
@@ -317,6 +318,17 @@ Write batch ${last.n + 1}. List every change in "changes".
 ${SCHEMA(true)}`;
   }
 
+  function friendlyError(err) {
+    const msg = String(err?.error?.message || err?.message || err || '');
+    const kept = ' Your feedback is still here.';
+    if (/rate|too many|limit/i.test(msg)) return "You've hit Puter's limit for now. Wait a few minutes and try again." + kept;
+    if (/insufficient|funds|credit|quota|allowance/i.test(msg)) return 'Your free Puter allowance has run out for now. It resets each month.' + kept;
+    if (/cancel|auth|sign|login|denied/i.test(msg)) return 'The Puter window was closed before you signed in. Tap the button again and sign in to continue.';
+    if (/network|fetch|offline|connect/i.test(msg)) return "Couldn't connect. Check your internet and try again." + kept;
+    if (/reading the recipe/i.test(msg)) return msg;
+    return "Couldn't get the recipe. Try again in a moment." + kept;
+  }
+
   async function writeBatch(d) {
     hideError();
     setBusy(true);
@@ -329,6 +341,7 @@ ${SCHEMA(true)}`;
       d.updated = Date.now();
       save();
       draft = null;
+      clearDraft(d.id);
       setBusy(false);
       dishView(d.id);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -336,13 +349,23 @@ ${SCHEMA(true)}`;
     } catch (err) {
       console.error(err);
       setBusy(false);
-      showError("Couldn't get the recipe: " + (err?.error?.message || err?.message || String(err)));
+      showError(friendlyError(err));
       return false;
     }
   }
 
   // ---------------- Views ----------------
+  let fromPop = false;
+  function nav(state) {
+    if (fromPop) return;
+    if (JSON.stringify(history.state) === JSON.stringify(state)) return;
+    history.pushState(state, '');
+  }
   let draft = null; // feedback in progress for the latest batch
+  const DKEY = id => 'ghostplate.draft.' + id;
+  function saveDraft() { if (!draft) return; try { localStorage.setItem(DKEY(draft.id), JSON.stringify(draft)); } catch {} }
+  function loadDraft(id) { try { return JSON.parse(localStorage.getItem(DKEY(id)) || 'null'); } catch { return null; } }
+  function clearDraft(id) { try { localStorage.removeItem(DKEY(id)); } catch {} }
 
   const MODES = {
     gone: { tag: 'Missed', title: 'A dish you miss', blurb: "You can't get it anymore. Rebuild it from memory." },
@@ -364,6 +387,7 @@ ${SCHEMA(true)}`;
   }
 
   function homeView() {
+    nav({ v: 'home' });
     hideError();
     window.scrollTo(0, 0);
     const sorted = [...dishes].sort((a, b) => (b.updated || 0) - (a.updated || 0));
@@ -398,7 +422,8 @@ ${SCHEMA(true)}`;
         <p class="mt-3 mb-6">Tell us about it and we'll write a recipe. You cook it and say what was off. We fix it, you try again, until it tastes right.</p>
         <p class="font-mono text-xs uppercase text-mute mb-2">Start with</p>
         ${modeButtons(false)}
-        <p class="text-[13px] text-mute mt-6">Free. No account, no subscription. The first time you ask for a recipe, a Puter window pops up. Puter is the free service that runs the AI, so just tap through it.</p>`;
+        <p class="text-[13px] text-mute mt-6">Free to use. The first time you ask for a recipe, a Puter window opens. Puter runs the AI. Sign in or make a free account there and you're set.</p>
+        <p class="text-[13px] text-mute mt-2">What you type and any photos go to Puter to write the recipe. Your dishes are saved on this phone only.</p>`;
       bindModes();
       setSecondary(null);
       setPrimary('Look at an example', openExample);
@@ -406,6 +431,7 @@ ${SCHEMA(true)}`;
   }
 
   function pickView() {
+    nav({ v: 'pick' });
     hideError();
     window.scrollTo(0, 0);
     $('view').innerHTML = `${sectionHead('What kind of dish?')}<div class="mt-3">${modeButtons(!dishes.some(d => d.example))}</div>`;
@@ -415,6 +441,7 @@ ${SCHEMA(true)}`;
   }
 
   function newView(mode = 'gone') {
+    nav({ v: 'new', mode });
     hideError();
     window.scrollTo(0, 0);
     const C = {
@@ -493,7 +520,7 @@ ${SCHEMA(true)}`;
             </div>`).join('')}
         </div>
       </section>
-      <p class="text-[13px] text-mute">First time? A Puter window may pop up when you tap the button. That's the free service that writes the recipe. Tap through it.</p>`;
+      <p class="text-[13px] text-mute">First time? A Puter window opens when you tap the button. Sign in or make a free account there. Puter is what writes the recipe.</p>`;
 
     FLAVORS.forEach(f => {
       const el = $('s-' + f.key);
@@ -738,6 +765,7 @@ ${SCHEMA(true)}`;
   }
 
   function dishView(id, showN) {
+    nav({ v: 'dish', id, n: showN || null });
     const d = getDish(id);
     if (!d) return homeView();
     const latest = d.batches.at(-1);
@@ -752,7 +780,9 @@ ${SCHEMA(true)}`;
     const isLatest = b === latest;
     const canFeedback = isLatest && !d.found && !b.feedback;
     if (canFeedback && (!draft || draft.id !== d.id || draft.n !== b.n)) {
-      draft = { id: d.id, n: b.n, closeness: 50, adjust: Object.fromEntries(FLAVORS.map(f => [f.key, 0])), wrong: [], confirmed: [], notes: '', by: 'me' };
+      const fresh = { id: d.id, n: b.n, closeness: 50, adjust: Object.fromEntries(FLAVORS.map(f => [f.key, 0])), wrong: [], confirmed: [], notes: '', by: 'me' };
+      const stored = loadDraft(d.id);
+      draft = stored && stored.n === b.n ? { ...fresh, ...stored } : fresh;
     }
 
     const stubs = d.batches.map(x => {
@@ -774,6 +804,7 @@ ${SCHEMA(true)}`;
       ${d.found ? `<div class="bg-ink text-paper p-4 mb-4"><p class="cond font-black text-2xl uppercase leading-none">Got it</p><p class="text-sm mt-1 text-[#cfc8be]">Version ${d.found} tasted right. <button id="unfound" class="underline underline-offset-2">Keep tweaking</button></p></div>` : ''}
       <div class="flex gap-2 overflow-x-auto pb-2 mb-4" aria-label="Versions">${stubs}</div>
       ${ticket(d, b, canFeedback)}
+      ${canFeedback ? `<button id="redoBtn" class="h-11 text-sm underline underline-offset-2 mb-4">Not what you asked for? Write version ${b.n} again</button>` : ''}
       ${canFeedback ? feedbackPanel(d, b) : ''}`;
 
     document.querySelectorAll('.stub').forEach(s => s.onclick = () => { dishView(d.id, +s.dataset.n); window.scrollTo({ top: 0, behavior: 'smooth' }); });
@@ -789,20 +820,31 @@ ${SCHEMA(true)}`;
         setTimeout(() => { armed = false; if (document.body.contains(btn)) { btn.textContent = 'Delete'; btn.classList.remove('text-tomato'); } }, 3000);
         return;
       }
-      dishes = dishes.filter(x => x.id !== d.id); save(); homeView();
+      dishes = dishes.filter(x => x.id !== d.id); clearDraft(d.id); save(); homeView();
     };
+    if ($('redoBtn')) {
+      let redoArmed = false;
+      $('redoBtn').onclick = async () => {
+        const btn = $('redoBtn');
+        if (busy) return;
+        if (!redoArmed) { redoArmed = true; btn.textContent = `Tap again to replace version ${b.n}`; btn.classList.add('text-tomato'); return; }
+        const removed = d.batches.pop();
+        const ok = await writeBatch(d);
+        if (!ok) { d.batches.push(removed); save(); dishView(d.id); }
+      };
+    }
     if ($('unfound')) $('unfound').onclick = () => { d.found = null; save(); dishView(d.id); };
 
     setSecondary('Back', homeView);
     if (canFeedback) {
       const commit = () => { b.feedback = { closeness: draft.closeness, adjust: { ...draft.adjust }, wrong: [...draft.wrong], confirmed: [...draft.confirmed], notes: draft.notes.trim(), by: draft.by }; };
       document.querySelectorAll('.seg-by button').forEach(btn => btn.onclick = () => {
-        draft.by = btn.dataset.by;
+        draft.by = btn.dataset.by; saveDraft();
         btn.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === btn));
       });
       const updateActions = () => {
         if (draft.closeness >= 90) {
-          setPrimary('This is it', () => { commit(); d.found = b.n; d.updated = Date.now(); draft = null; save(); dishView(d.id); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+          setPrimary('This is it', () => { commit(); d.found = b.n; d.updated = Date.now(); draft = null; clearDraft(d.id); save(); dishView(d.id); window.scrollTo({ top: 0, behavior: 'smooth' }); });
         } else {
           setPrimary(`Get version ${b.n + 1}`, async () => {
             if (busy) return;
@@ -814,18 +856,19 @@ ${SCHEMA(true)}`;
       };
       const close = $('fb-close');
       paintRange(close, '#e3341b');
-      close.oninput = () => { draft.closeness = +close.value; $('fb-close-v').textContent = close.value + '%'; $('fb-close-w').textContent = closeWord(+close.value); paintRange(close, '#e3341b'); updateActions(); };
+      close.oninput = () => { draft.closeness = +close.value; saveDraft(); $('fb-close-v').textContent = close.value + '%'; $('fb-close-w').textContent = closeWord(+close.value); paintRange(close, '#e3341b'); updateActions(); };
       document.querySelectorAll('.seg:not(.seg-by) button').forEach(btn => btn.onclick = () => {
-        draft.adjust[btn.dataset.k] = +btn.dataset.v;
+        draft.adjust[btn.dataset.k] = +btn.dataset.v; saveDraft();
         btn.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === btn));
       });
-      $('fb-notes').oninput = e => { draft.notes = e.target.value; };
+      $('fb-notes').oninput = e => { draft.notes = e.target.value; saveDraft(); };
       const renderWrong = () => {
         const el = $('fb-wrong');
         const lines = [];
         if (draft.wrong.length) lines.push('Not in it: ' + draft.wrong.join(', '));
         if (draft.confirmed.length) lines.push('Yes, it has: ' + draft.confirmed.join(', '));
         el.textContent = lines.join('. ');
+        saveDraft();
         el.classList.toggle('hidden', !lines.length);
       };
       renderWrong();
@@ -862,6 +905,18 @@ ${SCHEMA(true)}`;
   }
 
   $('homeBtn').onclick = () => { if (!busy) homeView(); };
+  window.addEventListener('popstate', e => {
+    const st = e.state || { v: 'home' };
+    if (busy) { history.pushState(history.state, ''); return; }
+    fromPop = true;
+    try {
+      if (st.v === 'dish' && getDish(st.id)) dishView(st.id, st.n || undefined);
+      else if (st.v === 'new') newView(st.mode);
+      else if (st.v === 'pick') pickView();
+      else homeView();
+    } finally { fromPop = false; }
+  });
+  history.replaceState({ v: 'home' }, '');
   homeView();
 }
 </script>
