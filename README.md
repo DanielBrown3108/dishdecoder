@@ -7,6 +7,8 @@ Get a dish right at home: one you miss, one someone still makes (record it befor
 3. Taste it and say how close it was, nudge each flavor, and strike any ingredient that doesn't belong.
 4. Each new batch changes only what you flagged, until it tastes right.
 
-Single-file app (`index.html`) using Tailwind CSS (CDN) and Puter.js for AI (no API keys). Dishes are saved in the browser on your device.
+Also: tell it what to leave out (allergies), scale a recipe, switch between cups and grams, get a shopping list, send a recipe to someone, and back up your dishes to move phones.
+
+Single-file app (`index.html`) using Tailwind CSS (CDN) and Puter.js for AI (no API keys). Dishes are saved in the browser on your device (photos in IndexedDB). Use Back up / Load a backup on the home screen to keep them safe.
 
 The earlier photo-to-recipe prototype, DishDecoder, is kept at `decoder.html`.

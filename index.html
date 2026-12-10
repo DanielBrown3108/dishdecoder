@@ -130,21 +130,44 @@
   // ---------------- Storage ----------------
   let dishes = [];
   try { dishes = JSON.parse(localStorage.getItem(STORE) || '[]'); if (!Array.isArray(dishes)) dishes = []; } catch { dishes = []; }
+  // Photos live in IndexedDB (much more room); the dish list stays in localStorage.
+  let idb = null;
+  const idbOpen = () => new Promise(res => {
+    try { const r = indexedDB.open('ghostplate', 1); r.onupgradeneeded = () => r.result.createObjectStore('photos'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); r.onblocked = () => res(null); }
+    catch { res(null); }
+  });
+  const idbPut = (id, val) => new Promise(res => {
+    if (!idb) return res(false);
+    try { const tx = idb.transaction('photos', 'readwrite'); val ? tx.objectStore('photos').put(val, id) : tx.objectStore('photos').delete(id); tx.oncomplete = () => res(true); tx.onerror = tx.onabort = () => res(false); }
+    catch { res(false); }
+  });
+  const idbAll = () => new Promise(res => {
+    if (!idb) return res({});
+    try {
+      const out = {}, req = idb.transaction('photos').objectStore('photos').openCursor();
+      req.onsuccess = () => { const c = req.result; if (c) { out[c.key] = c.value; c.continue(); } else res(out); };
+      req.onerror = () => res(out);
+    } catch { res({}); }
+  });
+  const serialize = () => JSON.stringify(dishes, function (k, v) { return k === 'photo' && this.photoInIdb ? null : v; });
   function save() {
-    try { localStorage.setItem(STORE, JSON.stringify(dishes)); return true; }
+    try { localStorage.setItem(STORE, serialize()); return true; }
     catch {
-      // Storage full: drop photos from the oldest dishes first, then retry.
+      // Storage full: drop photos that are only in localStorage, oldest first, then retry.
       for (const d of [...dishes].sort((a, b) => a.created - b.created)) {
-        if (d.photo) { d.photo = null; try { localStorage.setItem(STORE, JSON.stringify(dishes)); showError('Storage was full, so we removed an old photo. Recipes are fine.'); return true; } catch {} }
+        if (d.photo && !d.photoInIdb) { d.photo = null; try { localStorage.setItem(STORE, serialize()); showError('Storage was full, so we removed an old photo. Recipes are fine.'); return true; } catch {} }
       }
       showError("Couldn't save. Are you in a private browsing tab?");
       return false;
     }
   }
+  async function storePhoto(d) {
+    if (d.photo && await idbPut(d.id, d.photo)) { d.photoInIdb = true; save(); }
+  }
   const getDish = id => dishes.find(d => d.id === id);
 
   // ---------------- UI helpers ----------------
-  function showError(msg) { $('error').textContent = msg; $('error').classList.remove('hidden'); $('error').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+  function showError(msg) { $('error').textContent = msg; $('error').classList.remove('hidden', 'border-ink'); $('error').classList.add('border-tomato'); $('error').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
   function hideError() { $('error').classList.add('hidden'); }
   function setPrimary(label, onClick, disabled = false) {
     $('primaryBtn').classList.toggle('hidden', !label);
@@ -261,6 +284,7 @@ Writing style: write like a home cook texting a friend. Short, plain sentences. 
          love: 'Situation: the dish is from a restaurant or takeaway the diner can still buy, so they can compare side by side.' })[d.mode || 'gone'],
       m.place ? `${d.mode === 'still' ? 'Who makes it' : d.mode === 'love' ? 'Where they get it' : 'Where / who made it'}: ${m.place}` : '',
       m.when ? `When: ${m.when}` : '',
+      m.avoid ? `MUST LEAVE OUT (allergies or hard no's): ${m.avoid}. Never include these or anything made from them (for example no peanut oil if nuts are out). If the usual recipe needs one, swap it for something safe and say so in flavorNotes.` : '',
       m.description ? `The diner's memory of it, in their words: """${m.description}"""` : '',
       m.notes ? `Written notes or a partial recipe from the family or the cook (may be incomplete or have typos from scanning): """${m.notes}"""\nUse the ingredients and amounts in these notes as the starting point and only fill the gaps. Mark anything taken from them with source "notes".` : '',
       d.photo ? 'A photo of the dish (or something close to it) is attached. Use it for components, colour and cooking method, but the diner\'s words win if they disagree.' : 'No photo.',
@@ -354,6 +378,173 @@ ${SCHEMA(true)}`;
     }
   }
 
+  // ---------------- Amounts, scaling and units ----------------
+  let prefs = { units: 'asis' };
+  try { prefs = { ...prefs, ...JSON.parse(localStorage.getItem('ghostplate.prefs') || '{}') }; } catch {}
+  function savePrefs() { try { localStorage.setItem('ghostplate.prefs', JSON.stringify(prefs)); } catch {} }
+  const VULGAR = { '½': .5, '¼': .25, '¾': .75, '⅓': 1 / 3, '⅔': 2 / 3, '⅛': .125, '⅜': .375, '⅝': .625, '⅞': .875 };
+  const UNIT_RE = /^(fl\.?\s?oz|teaspoons?|tsps?|tablespoons?|tbsps?|tbs|cups?|ounces?|oz|pounds?|lbs?|grams?|g|kilograms?|kg|millilit(?:er|re)s?|ml|lit(?:er|re)s?|l)\b\.?/i;
+  const UNIT = u => {
+    u = u.toLowerCase().replace(/\.$/, '').replace(/\s/g, '');
+    if (/^floz$|^fl\.oz$/.test(u)) return ['vol', 29.57];
+    if (/^teaspoons?$|^tsps?$/.test(u)) return ['vol', 4.93];
+    if (/^tablespoons?$|^tbsps?$|^tbs$/.test(u)) return ['vol', 14.79];
+    if (/^cups?$/.test(u)) return ['vol', 240];
+    if (/^ounces?$|^oz$/.test(u)) return ['wt', 28.35];
+    if (/^pounds?$|^lbs?$/.test(u)) return ['wt', 453.6];
+    if (/^grams?$|^g$/.test(u)) return ['wt', 1];
+    if (/^kilograms?$|^kg$/.test(u)) return ['wt', 1000];
+    if (/^millilit(er|re)s?$|^ml$/.test(u)) return ['vol', 1];
+    if (/^lit(er|re)s?$|^l$/.test(u)) return ['vol', 1000];
+    return null;
+  };
+  function readNum(s) {
+    let m = s.match(/^(\d+)?\s?([½¼¾⅓⅔⅛⅜⅝⅞])/); if (m) return [(+m[1] || 0) + VULGAR[m[2]], m[0].length];
+    m = s.match(/^(\d+)\s+(\d+)\/(\d+)/); if (m) return [+m[1] + m[2] / m[3], m[0].length];
+    m = s.match(/^(\d+)\/(\d+)/); if (m) return [m[1] / m[2], m[0].length];
+    m = s.match(/^(\d+(?:\.\d+)?)(?:\s+(0?\.\d+))?/); if (m) return [+m[1] + (m[2] ? +m[2] : 0), m[0].length];
+    m = s.match(/^(0?\.\d+)/); if (m) return [+m[1], m[0].length];
+    return null;
+  }
+  function fracStr(x) {
+    if (x >= 10) return String(Math.round(x));
+    const whole = Math.floor(x), f = x - whole;
+    const opts = [[0, ''], [.125, '⅛'], [.25, '¼'], [1 / 3, '⅓'], [.5, '½'], [2 / 3, '⅔'], [.75, '¾'], [1, '']];
+    let best = opts[0]; for (const o of opts) if (Math.abs(o[0] - f) < Math.abs(best[0] - f)) best = o;
+    const w = best[0] === 1 ? whole + 1 : whole;
+    if (!w && !best[1]) return '⅛';
+    return (w ? String(w) : '') + best[1];
+  }
+  const decStr = x => x >= 100 ? String(Math.round(x / 5) * 5) : x >= 20 ? String(Math.round(x)) : String(Math.round(x * 10) / 10);
+  function toUnits(base, kind, mode) {
+    if (mode === 'metric') {
+      if (kind === 'vol') return base >= 1000 ? `${decStr(base / 1000)} l` : `${decStr(base)} ml`;
+      return base >= 1000 ? `${decStr(base / 1000)} kg` : `${decStr(base)} g`;
+    }
+    if (kind === 'vol') {
+      if (base < 14) return `${fracStr(base / 4.93)} tsp`;
+      if (base < 59) return `${fracStr(base / 14.79)} tbsp`;
+      const c = base / 240; return `${fracStr(c)} ${c > 1.01 ? 'cups' : 'cup'}`;
+    }
+    return base < 340 ? `${fracStr(base / 28.35)} oz` : `${fracStr(base / 453.6)} lb`;
+  }
+  // Scale and convert one amount string. Anything it does not understand is left as written.
+  function fmtAmount(amount, factor = 1, mode = prefs.units) {
+    const raw = String(amount ?? '');
+    if (factor === 1 && mode === 'asis') return raw;
+    let s = raw.replace(/\s+/g, ' ').trim();
+    const pre = (s.match(/^(about|around|approx\.?|roughly)\s+/i) || [''])[0];
+    s = s.slice(pre.length);
+    const n1 = readNum(s); if (!n1) return raw;
+    let rest = s.slice(n1[1]);
+    let q2 = null;
+    const r = rest.match(/^\s*(-|–|to)\s*/);
+    if (r) { const n2 = readNum(rest.slice(r[0].length)); if (n2) { q2 = n2[0]; rest = rest.slice(r[0].length + n2[1]); } }
+    rest = rest.replace(/^\s+/, '');
+    const um = rest.match(UNIT_RE);
+    const unit = um ? UNIT(um[1]) : null;
+    const q1 = n1[0] * factor, q2s = q2 === null ? null : q2 * factor;
+    if (unit && mode !== 'asis') {
+      const after = rest.slice(um[0].length);
+      const a = toUnits(q1 * unit[1], unit[0], mode);
+      if (q2s === null) return pre + a + after;
+      const b = toUnits(q2s * unit[1], unit[0], mode);
+      return pre + a.split(' ')[0] + '–' + b + after;
+    }
+    const metricish = unit && /^(g|kg|ml|l|grams?|kilograms?|millilit|lit)/i.test(um[1]);
+    const f = metricish ? decStr : fracStr;
+    return pre + f(q1) + (q2s === null ? '' : '–' + f(q2s)) + (rest ? ' ' + rest : '');
+  }
+  function fmtTemps(text, mode = prefs.units) {
+    if (mode === 'asis') return String(text ?? '');
+    return String(text ?? '').replace(/(\d{2,3})\s?°\s?([FC])\b/g, (m, n, u) => {
+      if (mode === 'us' && u === 'C') return Math.round((n * 9 / 5 + 32) / 5) * 5 + '°F';
+      if (mode === 'metric' && u === 'F') return Math.round(((n - 32) * 5 / 9) / 5) * 5 + '°C';
+      return m;
+    });
+  }
+  const scaleOf = d => d.scale || 1;
+  function servingsText(r, factor) {
+    const n = readNum(String(r.servings || '').trim());
+    if (!n) return r.servings ? `Serves ${r.servings}${factor !== 1 ? ` (×${fracStr(factor)})` : ''}` : '';
+    return `Serves ${Math.round(n[0] * factor * 10) / 10}`;
+  }
+  // Ingredients the diner asked to leave out that still appear in a recipe.
+  const AVOID_GROUPS = {
+    nut: 'almond|walnut|cashew|pecan|hazelnut|pistachio|peanut|macadamia|brazil nut|pine nut|praline|marzipan',
+    peanut: 'peanut|groundnut',
+    dairy: '(?<!(coconut|oat|almond|soy|rice|cashew) )(milk|cream)|butter(?!\\s*beans?)|cheese|yogh?urt|ghee|parmesan|parmigiano|mozzarella|ricotta|paneer|whey|curd',
+    gluten: 'flour|wheat|bread|breadcrumb|panko|pasta|noodle|barley|rye|couscous|semolina|soy sauce|beer',
+    wheat: 'flour|wheat|bread|breadcrumb|panko|pasta|couscous|semolina',
+    shellfish: 'shrimp|prawn|crab|lobster|clam|mussel|oyster|scallop|crayfish|langoustine',
+    pork: 'bacon|ham|sausage|lard|prosciutto|pancetta|chorizo|salami|gammon',
+    egg: 'egg|mayonnaise|mayo|aioli|meringue',
+    fish: 'fish|anchov|salmon|tuna|cod|snapper|sardine|mackerel|tilapia',
+    sesame: 'sesame|tahini',
+    soy: 'soy|tofu|edamame|miso|tempeh',
+    alcohol: 'wine|beer|rum|vodka|brandy|sake|mirin|liqueur|whisk',
+    beef: 'beef|steak|oxtail|brisket|veal',
+    meat: 'beef|pork|chicken|lamb|mutton|goat|turkey|duck|veal|bacon|ham|sausage|oxtail',
+  };
+  function avoidHits(d, r) {
+    const terms = String(d.memory.avoid || '').split(/[,;\n]|\band\b/i).map(t => t.trim().toLowerCase()).filter(t => t.length > 1);
+    if (!terms.length) return [];
+    const hits = [];
+    for (const i of list(r.ingredients)) {
+      const name = String(i.item || i).toLowerCase();
+      for (const t of terms) {
+        const stem = t.replace(/(es|s)$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const group = AVOID_GROUPS[stem] || AVOID_GROUPS[t.replace(/ products?$| free$/, '')];
+        if (new RegExp(`\\b${stem}(s|es)?\\b`).test(name) || (group && new RegExp(`\\b(${group})`).test(name))) { hits.push([i.item || i, t]); break; }
+      }
+    }
+    return hits;
+  }
+
+  // ---------------- Sharing and backup ----------------
+  async function shareText(title, text, btn, idle) {
+    try {
+      if (navigator.share) { await navigator.share({ title, text }); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(text); if (btn) { btn.textContent = 'Copied'; setTimeout(() => btn.textContent = idle, 1800); } }
+    catch { showError("Couldn't share or copy. Your browser blocked it."); }
+  }
+  async function backupDishes(btn) {
+    const data = JSON.stringify({ app: 'ghost-plate', version: 1, saved: new Date().toISOString(), dishes }, null, 1);
+    const day = new Date(); const name = `ghost-plate-backup-${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}.json`;
+    const file = new File([data], name, { type: 'application/json' });
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'Ghost Plate backup' }); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    const url = URL.createObjectURL(file);
+    const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    if (btn) { btn.textContent = 'Saved'; setTimeout(() => btn.textContent = 'Back up', 1800); }
+  }
+  async function restoreDishes(file) {
+    try {
+      const parsed = JSON.parse(await file.text());
+      const incoming = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.dishes) ? parsed.dishes : null;
+      if (!incoming) throw new Error('bad');
+      let added = 0, updated = 0;
+      for (const x of incoming) {
+        if (!x || !x.id || !x.memory || !Array.isArray(x.batches) || !x.flavors) continue;
+        const cur = getDish(x.id);
+        if (!cur) { dishes.push(x); added++; }
+        else if ((x.updated || 0) > (cur.updated || 0)) { dishes[dishes.indexOf(cur)] = x; updated++; }
+        else continue;
+        x.photoInIdb = false;
+        if (x.photo && await idbPut(x.id, x.photo)) x.photoInIdb = true;
+      }
+      save();
+      homeView();
+      const msg = added || updated ? `Loaded the backup: ${added} new, ${updated} updated.` : 'Nothing new in that backup. You already have everything in it.';
+      $('error').textContent = msg; $('error').classList.remove('hidden', 'border-tomato'); $('error').classList.add('border-ink');
+    } catch {
+      showError("That file isn't a Ghost Plate backup.");
+    }
+  }
+
   // ---------------- Views ----------------
   let fromPop = false;
   function nav(state) {
@@ -412,8 +603,18 @@ ${SCHEMA(true)}`;
     if (sorted.length) {
       $('view').innerHTML = `
         ${sectionHead('Your dishes')}
-        <div class="space-y-2 mt-3">${sorted.map(card).join('')}</div>`;
+        <div class="space-y-2 mt-3">${sorted.map(card).join('')}</div>
+        <div class="mt-8 border-t border-line pt-4">
+          <p class="font-semibold">Keep your dishes safe</p>
+          <p class="text-[13px] text-mute mb-3">They only live on this phone. Save a backup now and then, or to move to a new phone.</p>
+          <div class="grid grid-cols-2 gap-2">
+            <button id="backupBtn" class="h-12 border-2 border-ink font-semibold active:bg-ink active:text-paper">Back up</button>
+            <label class="h-12 flex items-center justify-center border-2 border-ink font-semibold cursor-pointer focus-within:ring-2 focus-within:ring-tomato">Load a backup<input id="restoreInput" type="file" accept=".json,application/json" class="sr-only" /></label>
+          </div>
+        </div>`;
       document.querySelectorAll('.dish-card').forEach(b => b.onclick = () => dishView(b.dataset.id));
+      $('backupBtn').onclick = e => backupDishes(e.target);
+      $('restoreInput').onchange = e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) restoreDishes(f); };
       setSecondary(null);
       setPrimary('Add a dish', pickView);
     } else {
@@ -422,9 +623,11 @@ ${SCHEMA(true)}`;
         <p class="mt-3 mb-6">Tell us about it and we'll write a recipe. You cook it and say what was off. We fix it, you try again, until it tastes right.</p>
         <p class="font-mono text-xs uppercase text-mute mb-2">Start with</p>
         ${modeButtons(false)}
+        <label class="mt-4 h-11 inline-flex items-center text-sm underline underline-offset-2 cursor-pointer">New phone? Load a backup<input id="restoreInput" type="file" accept=".json,application/json" class="sr-only" /></label>
         <p class="text-[13px] text-mute mt-6">Free to use. The first time you ask for a recipe, a Puter window opens. Puter runs the AI. Sign in or make a free account there and you're set.</p>
         <p class="text-[13px] text-mute mt-2">What you type and any photos go to Puter to write the recipe. Your dishes are saved on this phone only.</p>`;
       bindModes();
+      $('restoreInput').onchange = e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) restoreDishes(f); };
       setSecondary(null);
       setPrimary('Look at an example', openExample);
     }
@@ -473,6 +676,8 @@ ${SCHEMA(true)}`;
         ${C.when ? `
         <label class="block font-semibold mb-1" for="m-when">When? <span class="font-normal text-mute">(optional)</span></label>
         <input id="m-when" class="field mb-4" maxlength="80" placeholder="e.g. Sunday lunches in the 90s" />` : ''}
+        <label class="block font-semibold mb-1" for="m-avoid">Anything to leave out? <span class="font-normal text-mute">(optional)</span></label>
+        <input id="m-avoid" class="field mb-4" maxlength="200" placeholder="e.g. nuts, pork, dairy" />
         <label class="block font-semibold mb-1" for="m-desc">Describe it</label>
         <p class="text-[13px] text-mute mb-1">Easier to talk? Tap the mic on your keyboard.</p>
         <textarea id="m-desc" class="field h-36 mb-4" maxlength="2000" placeholder="${esc(C.desc)}"></textarea>
@@ -558,12 +763,13 @@ ${SCHEMA(true)}`;
     setSecondary('Cancel', homeView);
     setPrimary('Get the first recipe', () => {
       if (busy) return;
-      const memory = { name: $('m-name').value.trim(), place: $('m-place').value.trim(), when: $('m-when') ? $('m-when').value.trim() : '', description: $('m-desc').value.trim(), notes: $('m-notes') ? $('m-notes').value.trim() : '' };
+      const memory = { name: $('m-name').value.trim(), place: $('m-place').value.trim(), when: $('m-when') ? $('m-when').value.trim() : '', description: $('m-desc').value.trim(), avoid: $('m-avoid').value.trim(), notes: $('m-notes') ? $('m-notes').value.trim() : '' };
       if (!memory.name && !memory.description && !memory.notes && !photo) return showError('Add a name, a description or a photo first.');
       const d = { id: 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), created: Date.now(), updated: Date.now(), mode, taster: !!($('m-taster') && $('m-taster').checked), memory, photo,
         flavors: Object.fromEntries(FLAVORS.map(f => [f.key, +$('s-' + f.key).value])), batches: [], found: null };
       dishes.push(d);
       if (!save()) { dishes.pop(); return; }
+      storePhoto(d);
       writeBatch(d).then(ok => { if (!ok) dishView(d.id); });
     });
   }
@@ -629,6 +835,7 @@ ${SCHEMA(true)}`;
     dishView(d.id);
   }
 
+  let lastPrinted = {};
   function ticket(d, b, editable) {
     const r = b.recipe;
     const groups = {};
@@ -649,7 +856,7 @@ ${SCHEMA(true)}`;
         const inner = `
           <span class="flex items-end gap-2">
             <span class="ing-name">${esc(i.item)}</span><span class="leader"></span>
-            <span class="ing-amt font-mono text-sm whitespace-nowrap">${esc(i.amount)}</span>
+            <span class="ing-amt font-mono text-sm whitespace-nowrap">${esc(fmtAmount(i.amount, scaleOf(d)))}</span>
           </span>
           ${src ? `<span class="block text-[13px] ${src.cls}">${src.label}${i.why ? `<span class="text-mute">: ${esc(i.why)}</span>` : ''}</span>` : ''}`;
         const isYes = confirmed.includes(i.item);
@@ -670,14 +877,22 @@ ${SCHEMA(true)}`;
     const steps = list(r.instructions).map((s, n) => `
       <li class="grid grid-cols-[2.25rem_1fr] gap-2 py-2">
         <span class="cond font-black text-3xl leading-none text-tomato tabular-nums">${n + 1}</span>
-        <span class="pt-0.5">${esc(String(s).replace(/^\s*(step\s*)?\d+[.):-]\s*/i, ''))}</span>
+        <span class="pt-0.5">${esc(fmtTemps(String(s).replace(/^\s*(step\s*)?\d+[.):-]\s*/i, '')))}</span>
       </li>`).join('');
 
-    const meta = [r.servings && `Serves ${esc(r.servings)}`, r.totalTime && esc(r.totalTime), r.difficulty && esc(r.difficulty)].filter(Boolean);
+    const meta = [esc(servingsText(r, scaleOf(d))), r.totalTime && esc(r.totalTime), r.difficulty && esc(r.difficulty)].filter(Boolean);
+    const hits = avoidHits(d, r);
+    const chip = (attr, val, label, on) => `<button type="button" ${attr}="${val}" aria-pressed="${on}" class="h-9 px-3 border border-line text-sm font-semibold">${label}</button>`;
+    const controls = `
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2 mb-1">
+        <div class="seg seg-ctl flex gap-1" role="group" aria-label="Amount">${[[.5, '½×'], [1, '1×'], [2, '2×'], [3, '3×']].map(([v, l]) => chip('data-scale', v, l, scaleOf(d) === v)).join('')}</div>
+        <div class="seg seg-ctl flex gap-1" role="group" aria-label="Units">${[['asis', 'As written'], ['us', 'Cups'], ['metric', 'Grams']].map(([v, l]) => chip('data-units', v, l, prefs.units === v)).join('')}</div>
+      </div>
+      <button type="button" class="shop-btn h-11 text-sm underline underline-offset-2">Shopping list</button>`;
     const when = new Date(b.created).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
     return `
-      <article class="print drop-shadow-[0_6px_14px_rgba(20,20,20,.12)] mb-6">
+      <article class="${b.n === lastPrinted.n && d.id === lastPrinted.id ? '' : 'print '}drop-shadow-[0_6px_14px_rgba(20,20,20,.12)] mb-6">
         <div class="perf bg-paper"></div>
         <div class="bg-paper px-5 pb-6">
           <div class="flex justify-between font-mono text-xs text-mute pt-2 pb-4 border-b border-dashed border-line">
@@ -687,12 +902,14 @@ ${SCHEMA(true)}`;
           <h2 class="cond font-black text-[40px] leading-[.95] uppercase mt-4 [text-wrap:balance]">${esc(r.dishName || d.memory.name || 'Your dish')}</h2>
           ${r.whatWeThink ? `<p class="text-mute mt-2">${esc(r.whatWeThink)}</p>` : ''}
           ${meta.length ? `<p class="font-mono text-sm mt-3">${meta.join('  ·  ')}</p>` : ''}
+          ${hits.length ? `<p class="mt-4 border-l-4 border-tomato bg-counter p-3 text-sm"><span class="font-semibold">Heads up:</span> this has ${esc(hits.map(h => h[0]).join(', '))}, and you said to leave out ${esc([...new Set(hits.map(h => h[1]))].join(', '))}. ${editable ? 'Write this version again, or cross it out below.' : 'Leave it out when you cook.'}</p>` : ''}
           ${b.feedback ? `<p class="mt-3 text-sm"><span class="font-semibold">${b.feedback.by === 'cook' ? 'The cook rated it' : 'You rated it'}</span> ${b.feedback.closeness}% · ${esc(closeWord(b.feedback.closeness))}</p>` : ''}
 
           ${b.n > 1 && list(r.changes).length ? `<div class="mt-6">${ticketHead(`Changes since version ${b.n - 1}`)}<ul class="text-[15px]">${list(r.changes).map(c => `<li class="grid grid-cols-[1rem_1fr] gap-2 py-1"><span class="text-tomato font-bold">/</span><span>${esc(c)}</span></li>`).join('')}</ul></div>` : ''}
 
           <div class="mt-6">
             ${ticketHead('Ingredients')}
+            ${controls}
             ${guesses ? `<p class="text-[13px] text-mute -mt-1">${guesses} ${guesses === 1 ? 'guess' : 'guesses'}. These are the most likely to be wrong.${editable ? ' Say yes or no if you know.' : ''}</p>` : ''}
             ${editable ? `<p class="text-[13px] text-mute">Tap anything that shouldn't be there.</p>` : ''}
             <div class="text-[15px]">${ingHtml}</div>
@@ -701,8 +918,11 @@ ${SCHEMA(true)}`;
           ${list(r.flavorNotes).length ? `<div class="mt-7">${ticketHead('Flavor notes')}<ul class="text-[15px]">${list(r.flavorNotes).map(s => `<li class="grid grid-cols-[1rem_1fr] gap-2 py-1"><span class="text-tomato font-bold">/</span><span>${esc(s)}</span></li>`).join('')}</ul></div>` : ''}
 
           <div class="mt-7">${ticketHead('Method')}<ol class="text-[15px]">${steps}</ol></div>
-          ${r.chefTip ? `<p class="mt-7 border-2 border-ink p-4 text-[15px]"><span class="cond font-extrabold uppercase">Tip:</span> ${esc(r.chefTip)}</p>` : ''}
-          <button class="copy-btn mt-5 w-full h-12 border-2 border-ink font-semibold active:bg-ink active:text-paper">Copy recipe</button>
+          ${r.chefTip ? `<p class="mt-7 border-2 border-ink p-4 text-[15px]"><span class="cond font-extrabold uppercase">Tip:</span> ${esc(fmtTemps(r.chefTip))}</p>` : ''}
+          <div class="grid grid-cols-2 gap-2 mt-5">
+            <button class="send-btn h-12 bg-ink text-paper font-semibold active:bg-tomato">Send recipe</button>
+            <button class="copy-btn h-12 border-2 border-ink font-semibold active:bg-ink active:text-paper">Copy</button>
+          </div>
         </div>
         <div class="perf-b bg-paper"></div>
       </article>`;
@@ -756,12 +976,58 @@ ${SCHEMA(true)}`;
       </section>`;
   }
 
-  function recipeText(r) {
+  function recipeText(r, d) {
+    const f = d ? scaleOf(d) : 1;
     const groups = {};
-    list(r.ingredients).forEach(i => { const g = i.component || 'Ingredients'; (groups[g] = groups[g] || []).push('- ' + [i.amount, i.item].filter(Boolean).join(' ')); });
+    list(r.ingredients).forEach(i => { const g = i.component || 'Ingredients'; (groups[g] = groups[g] || []).push('- ' + [fmtAmount(i.amount, f), i.item].filter(Boolean).join(' ')); });
     const ing = Object.entries(groups).map(([g, items]) => `${g}\n${items.join('\n')}`).join('\n\n');
-    const steps = list(r.instructions).map((s, n) => `${n + 1}. ${s}`).join('\n');
-    return `${r.dishName}\n\nINGREDIENTS\n${ing}\n\nMETHOD\n${steps}${r.chefTip ? `\n\nTip: ${r.chefTip}` : ''}`;
+    const steps = list(r.instructions).map((s, n) => `${n + 1}. ${fmtTemps(s)}`).join('\n');
+    const serves = servingsText(r, f);
+    return `${r.dishName}${serves ? `\n${serves}` : ''}${d && d.memory.avoid ? `\nLeaves out: ${d.memory.avoid}` : ''}\n\nINGREDIENTS\n${ing}\n\nMETHOD\n${steps}${r.chefTip ? `\n\nTip: ${fmtTemps(r.chefTip)}` : ''}\n\nMade with Ghost Plate`;
+  }
+
+  function servingsLine(r, f) {
+    const n = readNum(String(r.servings || '').trim());
+    return n ? `For ${Math.round(n[0] * f * 10) / 10} servings.` : 'For this recipe.';
+  }
+  function shoppingSheet(d, b) {
+    const f = scaleOf(d);
+    const merged = new Map();
+    for (const i of list(b.recipe.ingredients)) {
+      const name = String(i.item || i); const key = name.toLowerCase();
+      const amt = fmtAmount(i.amount, f);
+      if (merged.has(key)) merged.get(key).amts.push(amt); else merged.set(key, { name, amts: [amt].filter(Boolean) });
+    }
+    const got = (d.shop && d.shop.n === b.n) ? d.shop.got : [];
+    const items = [...merged.values()];
+    const text = `Shopping list: ${b.recipe.dishName}\n` + items.map(x => `- ${x.name}${x.amts.length ? ` (${x.amts.join(' + ')})` : ''}`).join('\n');
+    const wrap = document.createElement('div');
+    wrap.id = 'sheet';
+    wrap.className = 'fixed inset-0 z-50 bg-ink/40 flex items-end';
+    wrap.innerHTML = `
+      <div class="bg-paper w-full max-w-md mx-auto max-h-[85vh] overflow-y-auto p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]" role="dialog" aria-label="Shopping list">
+        <div class="flex items-baseline justify-between border-b-2 border-ink pb-1 mb-2">
+          <h3 class="cond font-extrabold text-2xl uppercase">Shopping list</h3>
+          <button id="sheetClose" class="h-10 px-2 text-sm underline underline-offset-2">Close</button>
+        </div>
+        <p class="text-[13px] text-mute mb-2">${esc(servingsLine(b.recipe, f))} Tick what you already have.</p>
+        <ul>${items.map(x => `
+          <li class="border-b border-line/60"><label class="flex items-start gap-3 py-2.5 cursor-pointer has-[:checked]:text-mute has-[:checked]:line-through">
+            <input type="checkbox" class="shop-item mt-0.5 w-5 h-5 shrink-0 accent-[#141414]" data-k="${esc(x.name.toLowerCase())}" ${got.includes(x.name.toLowerCase()) ? 'checked' : ''} />
+            <span class="flex-1">${esc(x.name)}</span><span class="font-mono text-sm text-right">${esc(x.amts.join(' + '))}</span>
+          </label></li>`).join('')}</ul>
+        <button id="sheetSend" class="mt-4 w-full h-12 bg-ink text-paper font-semibold active:bg-tomato">Send list</button>
+      </div>`;
+    document.body.appendChild(wrap);
+    const close = () => wrap.remove();
+    wrap.onclick = e => { if (e.target === wrap) close(); };
+    $('sheetClose').onclick = close;
+    $('sheetSend').onclick = e => shareText('Shopping list', text, e.target, 'Send list');
+    wrap.querySelectorAll('.shop-item').forEach(cb => cb.onchange = () => {
+      d.shop = { n: b.n, got: [...wrap.querySelectorAll('.shop-item:checked')].map(x => x.dataset.k) };
+      save();
+    });
+    $('sheetClose').focus();
   }
 
   function dishView(id, showN) {
@@ -801,6 +1067,10 @@ ${SCHEMA(true)}`;
         <p class="text-[13px] text-mute">${esc([d.memory.place, d.memory.when].filter(Boolean).join(' · ') || 'From memory')}</p>
         <button id="delBtn" class="text-[13px] text-mute underline underline-offset-2 shrink-0">Delete</button>
       </div>
+      <div id="avoidRow" class="flex items-center gap-2 mb-3 text-[13px]">
+        <span class="flex-1">${d.memory.avoid ? `<span class="font-semibold">Leaving out:</span> ${esc(d.memory.avoid)}` : '<span class="text-mute">Nothing to leave out.</span>'}</span>
+        <button id="avoidEdit" class="h-9 underline underline-offset-2 text-mute">${d.memory.avoid ? 'Change' : 'Add allergies'}</button>
+      </div>
       ${d.found ? `<div class="bg-ink text-paper p-4 mb-4"><p class="cond font-black text-2xl uppercase leading-none">Got it</p><p class="text-sm mt-1 text-[#cfc8be]">Version ${d.found} tasted right. <button id="unfound" class="underline underline-offset-2">Keep tweaking</button></p></div>` : ''}
       <div class="flex gap-2 overflow-x-auto pb-2 mb-4" aria-label="Versions">${stubs}</div>
       ${ticket(d, b, canFeedback)}
@@ -808,9 +1078,19 @@ ${SCHEMA(true)}`;
       ${canFeedback ? feedbackPanel(d, b) : ''}`;
 
     document.querySelectorAll('.stub').forEach(s => s.onclick = () => { dishView(d.id, +s.dataset.n); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+    lastPrinted = { id: d.id, n: b.n };
     document.querySelector('.copy-btn').onclick = (e) => {
-      navigator.clipboard?.writeText(recipeText(b.recipe)).then(() => { e.target.textContent = 'Copied'; setTimeout(() => e.target.textContent = 'Copy recipe', 1800); })
+      navigator.clipboard?.writeText(recipeText(b.recipe, d)).then(() => { e.target.textContent = 'Copied'; setTimeout(() => e.target.textContent = 'Copy', 1800); })
         .catch(() => showError("Couldn't copy. Your browser blocked it."));
+    };
+    document.querySelector('.send-btn').onclick = e => shareText(b.recipe.dishName || 'Recipe', recipeText(b.recipe, d), e.target, 'Send recipe');
+    document.querySelector('.shop-btn').onclick = () => shoppingSheet(d, b);
+    document.querySelectorAll('[data-scale]').forEach(x => x.onclick = () => { d.scale = +x.dataset.scale; save(); fromPop = true; try { dishView(d.id, showN); } finally { fromPop = false; } });
+    document.querySelectorAll('[data-units]').forEach(x => x.onclick = () => { prefs.units = x.dataset.units; savePrefs(); fromPop = true; try { dishView(d.id, showN); } finally { fromPop = false; } });
+    if ($('avoidEdit')) $('avoidEdit').onclick = () => {
+      $('avoidRow').innerHTML = `<input id="avoidInput" class="field flex-1 !py-2" maxlength="200" value="${esc(d.memory.avoid || '')}" placeholder="e.g. nuts, pork, dairy" /><button id="avoidSave" class="h-11 px-4 bg-ink text-paper font-semibold">Save</button>`;
+      $('avoidInput').focus();
+      $('avoidSave').onclick = () => { d.memory.avoid = $('avoidInput').value.trim(); d.updated = Date.now(); save(); fromPop = true; try { dishView(d.id, showN); } finally { fromPop = false; } };
     };
     let armed = false;
     $('delBtn').onclick = () => {
@@ -820,7 +1100,7 @@ ${SCHEMA(true)}`;
         setTimeout(() => { armed = false; if (document.body.contains(btn)) { btn.textContent = 'Delete'; btn.classList.remove('text-tomato'); } }, 3000);
         return;
       }
-      dishes = dishes.filter(x => x.id !== d.id); clearDraft(d.id); save(); homeView();
+      dishes = dishes.filter(x => x.id !== d.id); clearDraft(d.id); idbPut(d.id, null); save(); homeView();
     };
     if ($('redoBtn')) {
       let redoArmed = false;
@@ -857,7 +1137,7 @@ ${SCHEMA(true)}`;
       const close = $('fb-close');
       paintRange(close, '#e3341b');
       close.oninput = () => { draft.closeness = +close.value; saveDraft(); $('fb-close-v').textContent = close.value + '%'; $('fb-close-w').textContent = closeWord(+close.value); paintRange(close, '#e3341b'); updateActions(); };
-      document.querySelectorAll('.seg:not(.seg-by) button').forEach(btn => btn.onclick = () => {
+      document.querySelectorAll('.seg:not(.seg-by):not(.seg-ctl) button').forEach(btn => btn.onclick = () => {
         draft.adjust[btn.dataset.k] = +btn.dataset.v; saveDraft();
         btn.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === btn));
       });
@@ -917,7 +1197,20 @@ ${SCHEMA(true)}`;
     } finally { fromPop = false; }
   });
   history.replaceState({ v: 'home' }, '');
-  homeView();
+  (async () => {
+    idb = await idbOpen();
+    if (idb) {
+      const photos = await idbAll();
+      let moved = false;
+      for (const d of dishes) {
+        if (photos[d.id]) { d.photo = photos[d.id]; d.photoInIdb = true; }
+        else if (d.photo && await idbPut(d.id, d.photo)) { d.photoInIdb = true; moved = true; }
+        else d.photoInIdb = false;
+      }
+      if (moved) save();
+    }
+    homeView();
+  })();
 }
 </script>
 </body>
