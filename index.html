@@ -66,7 +66,8 @@
     .field { width: 100%; background: #fff; border: 1px solid #dcd6ce; padding: .75rem; font-size: 16px; }
     .field:focus { outline: none; border-color: #141414; box-shadow: 0 0 0 1px #141414; }
     .field::placeholder { color: #a39b91; }
-    .seg button[aria-pressed=true] { background: #141414; color: #fff; border-color: #141414; }
+    .seg button[aria-pressed=true], .seg-yn[aria-pressed=true] { background: #141414; color: #fff; border-color: #141414; }
+    .seg-yn[data-ans=no][aria-pressed=true] { background: #e3341b; border-color: #e3341b; }
     .ing[data-wrong=true] .ing-name { text-decoration: line-through; color: #e3341b; }
     .ing[data-wrong=true] .ing-amt { color: #b8b0a5; text-decoration: line-through; }
   </style>
@@ -113,6 +114,7 @@
     traditional: { label: 'Usual recipe', cls: 'text-mute' },
     feedback: { label: 'You asked', cls: 'text-ink' },
     cook: { label: 'The cook said', cls: 'text-ink' },
+    notes: { label: 'From the notes', cls: 'text-ink' },
     guess: { label: 'Guess', cls: 'text-tomato' },
   };
   const STORE = 'ghostplate.v1';
@@ -229,7 +231,7 @@
   const RULES = `Rules you must follow:
 1. If the dish has a name, start from the authentic, traditional version of that named dish and its cuisine. Do not borrow ingredients from other cuisines.
 2. The flavor ratings describe how strong each sensation was in the diner's memory. They are NOT instructions to add an ingredient for that flavor. Reach the right intensity by adjusting amounts of ingredients that genuinely belong in this dish. Never add something like miso, honey, paprika, liquid smoke or fish sauce just to hit a rating; add it only if the dish traditionally has it, the diner mentioned it, or the photo clearly shows it.
-3. Every ingredient needs a "source": "memory" (the diner described it), "photo" (clearly visible), "traditional" (standard in this named dish), "feedback" (the diner asked for it in a later batch), "cook" (the person who makes the real dish said it) or "guess". Keep guesses to a minimum and give each a short "why".
+3. Every ingredient needs a "source": "memory" (the diner described it), "photo" (clearly visible), "traditional" (standard in this named dish), "feedback" (the diner asked for it in a later batch), "cook" (the person who makes the real dish said it), "notes" (from written notes or a recipe card) or "guess". Keep guesses to a minimum and give each a short "why".
 4. Group ingredients by the part of the plate they belong to with "component" (for example "Fish", "Salad", "Sauce", "Rice"). Describe each component exactly as the diner remembers it; if they say a part is fresh, raw or plain, keep it that way.
 5. The diner's notes and corrections are ground truth and override the photo, tradition and your own guesses.
 Writing style: write like a home cook texting a friend. Short, plain sentences. No marketing or food-magazine words (no "elevate", "perfect", "delightful", "symphony", "burst of flavor", "elevated", "vibrant", "rich tapestry"), no exclamation marks, no emoji. Steps should say exactly what to do, with times and heat levels.`;
@@ -243,7 +245,7 @@ Writing style: write like a home cook texting a friend. Short, plain sentences. 
   "difficulty": "Easy | Medium | Hard",${withChanges ? `
   "changes": ["each specific change from the previous batch and which piece of feedback it answers"],` : ''}
   "flavorNotes": ["2-3 short notes on which ingredients give which flavor"],
-  "ingredients": [{"item": "name", "amount": "quantity with unit", "component": "part of the plate", "source": "memory | photo | traditional | feedback | cook | guess", "why": "required for guess, otherwise optional"}],
+  "ingredients": [{"item": "name", "amount": "quantity with unit", "component": "part of the plate", "source": "memory | photo | traditional | feedback | cook | notes | guess", "why": "required for guess, otherwise optional"}],
   "instructions": ["clear step-by-step home instructions"],
   "chefTip": "one short practical tip"
 }`;
@@ -259,6 +261,7 @@ Writing style: write like a home cook texting a friend. Short, plain sentences. 
       m.place ? `${d.mode === 'still' ? 'Who makes it' : d.mode === 'love' ? 'Where they get it' : 'Where / who made it'}: ${m.place}` : '',
       m.when ? `When: ${m.when}` : '',
       m.description ? `The diner's memory of it, in their words: """${m.description}"""` : '',
+      m.notes ? `Written notes or a partial recipe from the family or the cook (may be incomplete or have typos from scanning): """${m.notes}"""\nUse the ingredients and amounts in these notes as the starting point and only fill the gaps. Mark anything taken from them with source "notes".` : '',
       d.photo ? 'A photo of the dish (or something close to it) is attached. Use it for components, colour and cooking method, but the diner\'s words win if they disagree.' : 'No photo.',
       `Flavor strength as remembered (1 = barely there, 10 = intense):\n${profile}`,
     ].filter(Boolean).join('\n');
@@ -284,6 +287,7 @@ ${SCHEMA(false)}`;
     const adj = FLAVORS.filter(f => fb.adjust[f.key]).map(f => `${f.label}: ${ADJ.find(a => a[0] === fb.adjust[f.key])[1].toLowerCase()}`);
     parts.push(adj.length ? 'Flavor changes wanted: ' + adj.join('; ') + '.' : 'Flavor balance: about right.');
     if (fb.wrong.length) parts.push('Ingredients that should NOT be in it: ' + fb.wrong.join(', ') + '.');
+    if (fb.confirmed && fb.confirmed.length) parts.push('Confirmed as correct, keep these: ' + fb.confirmed.join(', ') + '.');
     if (fb.notes) parts.push(`Notes: """${fb.notes}"""`);
     return parts.join(' ');
   }
@@ -292,6 +296,7 @@ ${SCHEMA(false)}`;
     const last = d.batches[d.batches.length - 1];
     const history = d.batches.filter(b => b.feedback).map(b => `Batch ${b.n}: ${feedbackText(b.feedback)}`).join('\n');
     const banned = [...new Set(d.batches.flatMap(b => b.feedback ? b.feedback.wrong : []))];
+    const kept = [...new Set(d.batches.flatMap(b => b.feedback ? (b.feedback.confirmed || []) : []))].filter(x => !banned.includes(x));
     return `You are a world-class chef helping someone recreate a dish they can no longer get. They cooked your last recipe and tasted it against their memory.
 
 ${memoryBlock(d)}
@@ -299,6 +304,7 @@ ${memoryBlock(d)}
 ${RULES}
 6. Make targeted edits only. Keep every ingredient, amount and step that was not criticised. Change amounts in proportion to how strongly the diner asked (a little for "more/less", clearly for "much more/much less").
 7. These ingredients were rejected by the diner and must never appear again: ${banned.length ? banned.join(', ') : 'none so far'}.
+8. These were confirmed by the diner and must stay in, no longer marked as a guess (use source "feedback"): ${kept.length ? kept.join(', ') : 'none so far'}.
 
 Previous recipe (batch ${last.n}):
 ${slimRecipe(last.recipe)}
@@ -391,7 +397,8 @@ ${SCHEMA(true)}`;
         <h2 class="cond font-black text-[38px] leading-[.95] uppercase">Get a dish right at home.</h2>
         <p class="mt-3 mb-6">Tell us about it and we'll write a recipe. You cook it and say what was off. We fix it, you try again, until it tastes right.</p>
         <p class="font-mono text-xs uppercase text-mute mb-2">Start with</p>
-        ${modeButtons(false)}`;
+        ${modeButtons(false)}
+        <p class="text-[13px] text-mute mt-6">Free. No account, no subscription. The first time you ask for a recipe, a Puter window pops up. Puter is the free service that runs the AI, so just tap through it.</p>`;
       bindModes();
       setSecondary(null);
       setPrimary('Look at an example', openExample);
@@ -411,10 +418,10 @@ ${SCHEMA(true)}`;
     hideError();
     window.scrollTo(0, 0);
     const C = {
-      gone: { head: 'What do you remember?', place: 'Where did you have it, or who made it?', placeHint: 'e.g. my grandmother, Kingston', when: true,
+      gone: { notes: true, head: 'What do you remember?', place: 'Where did you have it, or who made it?', placeHint: 'e.g. my grandmother, Kingston', when: true,
         desc: "What was on the plate, how it smelled and tasted, what it came with. Mention anything it definitely didn't have, too.",
         photo: "Optional. Doesn't have to be the exact dish.", flav: 'Your best guess. 1 is barely there, 10 is a lot.' },
-      still: { head: 'Tell us about it', place: 'Who makes it?', placeHint: 'e.g. my aunt Rose', when: false, taster: true,
+      still: { notes: true, head: 'Tell us about it', place: 'Who makes it?', placeHint: 'e.g. my aunt Rose', when: false, taster: true,
         desc: "What's in it, if you know. Ask them! Anything they've told you helps, even rough amounts like 'a handful of thyme'.",
         photo: 'Optional, but a photo of theirs helps a lot.', flav: 'Taste theirs if you can. 1 is barely there, 10 is a lot.' },
       love: { head: 'Tell us about it', place: 'Where do you get it?', placeHint: "e.g. Rosa's Kitchen on 5th St", when: false,
@@ -440,7 +447,16 @@ ${SCHEMA(true)}`;
         <label class="block font-semibold mb-1" for="m-when">When? <span class="font-normal text-mute">(optional)</span></label>
         <input id="m-when" class="field mb-4" maxlength="80" placeholder="e.g. Sunday lunches in the 90s" />` : ''}
         <label class="block font-semibold mb-1" for="m-desc">Describe it</label>
-        <textarea id="m-desc" class="field h-36 mb-1" maxlength="2000" placeholder="${esc(C.desc)}"></textarea>
+        <p class="text-[13px] text-mute mb-1">Easier to talk? Tap the mic on your keyboard.</p>
+        <textarea id="m-desc" class="field h-36 mb-4" maxlength="2000" placeholder="${esc(C.desc)}"></textarea>
+        ${C.notes ? `
+        <label class="block font-semibold mb-1" for="m-notes">Got anything written down? <span class="font-normal text-mute">(optional)</span></label>
+        <p class="text-[13px] text-mute mb-1">An old recipe card, a text from them, notes on the back of an envelope. Even half a recipe helps.</p>
+        <textarea id="m-notes" class="field h-28 mb-2" maxlength="3000" placeholder="Type or paste it here"></textarea>
+        <label class="h-11 inline-flex items-center gap-2 px-4 border-2 border-ink font-semibold cursor-pointer focus-within:ring-2 focus-within:ring-tomato">
+          <svg viewBox="0 0 24 24" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="3" width="16" height="18" /><path d="M8 8h8M8 12h8M8 16h5" /></svg>
+          <span id="m-scan-label">Scan a recipe card</span><input id="m-scan" type="file" accept="image/*" class="sr-only" />
+        </label>` : ''}
       </section>
 
       <section class="mb-8">
@@ -476,7 +492,8 @@ ${SCHEMA(true)}`;
               <div class="ticks -mt-3"></div>
             </div>`).join('')}
         </div>
-      </section>`;
+      </section>
+      <p class="text-[13px] text-mute">First time? A Puter window may pop up when you tap the button. That's the free service that writes the recipe. Tap through it.</p>`;
 
     FLAVORS.forEach(f => {
       const el = $('s-' + f.key);
@@ -490,13 +507,32 @@ ${SCHEMA(true)}`;
       catch (err) { showError(err.message); }
     };
     $('m-cam').onchange = onFile; $('m-up').onchange = onFile;
+    if ($('m-scan')) $('m-scan').onchange = async e => {
+      const file = e.target.files && e.target.files[0]; e.target.value = '';
+      if (!file) return;
+      const label = $('m-scan-label');
+      label.textContent = 'Reading the card...';
+      try {
+        const img = await compressImage(file, 1800, 0.9);
+        if (typeof puter === 'undefined' || !puter.ai.img2txt) throw new Error('no ocr');
+        const text = String(await puter.ai.img2txt(img) || '').trim();
+        if (!text) throw new Error('empty');
+        const box = $('m-notes');
+        box.value = (box.value ? box.value.trim() + '\n\n' : '') + text;
+        label.textContent = 'Scan another card';
+        hideError();
+      } catch (err) {
+        label.textContent = 'Scan a recipe card';
+        showError("Couldn't read that card. Try a sharper photo in good light, or type it in.");
+      }
+    };
     $('m-clear').onclick = () => { photo = null; $('m-preview').classList.add('hidden'); };
 
     setSecondary('Cancel', homeView);
     setPrimary('Get the first recipe', () => {
       if (busy) return;
-      const memory = { name: $('m-name').value.trim(), place: $('m-place').value.trim(), when: $('m-when') ? $('m-when').value.trim() : '', description: $('m-desc').value.trim() };
-      if (!memory.name && !memory.description && !photo) return showError('Add a name, a description or a photo first.');
+      const memory = { name: $('m-name').value.trim(), place: $('m-place').value.trim(), when: $('m-when') ? $('m-when').value.trim() : '', description: $('m-desc').value.trim(), notes: $('m-notes') ? $('m-notes').value.trim() : '' };
+      if (!memory.name && !memory.description && !memory.notes && !photo) return showError('Add a name, a description or a photo first.');
       const d = { id: 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), created: Date.now(), updated: Date.now(), mode, taster: !!($('m-taster') && $('m-taster').checked), memory, photo,
         flavors: Object.fromEntries(FLAVORS.map(f => [f.key, +$('s-' + f.key).value])), batches: [], found: null };
       dishes.push(d);
@@ -575,6 +611,7 @@ ${SCHEMA(true)}`;
       (groups[g] = groups[g] || []).push(ing);
     });
     const wrong = editable && draft ? draft.wrong : (b.feedback ? b.feedback.wrong : []);
+    const confirmed = editable && draft ? draft.confirmed : (b.feedback ? (b.feedback.confirmed || []) : []);
     const guesses = list(r.ingredients).filter(i => i && i.source === 'guess').length;
 
     const ingHtml = Object.entries(groups).map(([g, items]) => `
@@ -587,11 +624,20 @@ ${SCHEMA(true)}`;
             <span class="ing-name">${esc(i.item)}</span><span class="leader"></span>
             <span class="ing-amt font-mono text-sm whitespace-nowrap">${esc(i.amount)}</span>
           </span>
-          ${src ? `<span class="block text-[13px] ${src.cls}">${src.label}${i.why ? ` <span class="text-mute">— ${esc(i.why)}</span>` : ''}</span>` : ''}
-          ${isWrong ? '<span class="nf block text-[13px] text-tomato font-semibold">Not in it</span>' : ''}`;
+          ${src ? `<span class="block text-[13px] ${src.cls}">${src.label}${i.why ? `<span class="text-mute">: ${esc(i.why)}</span>` : ''}</span>` : ''}`;
+        const isYes = confirmed.includes(i.item);
+        if (editable && i.source === 'guess') {
+          return `<li class="ing py-2 border-b border-line/60" data-wrong="${isWrong}">${inner}
+            <span class="flex items-center gap-2 mt-2">
+              <span class="text-[13px] text-mute mr-1">Is it in there?</span>
+              <button type="button" class="guess-btn seg-yn h-9 px-4 border border-line text-sm font-semibold" data-item="${esc(i.item)}" data-ans="yes" aria-pressed="${isYes}">Yes</button>
+              <button type="button" class="guess-btn seg-yn h-9 px-4 border border-line text-sm font-semibold" data-item="${esc(i.item)}" data-ans="no" aria-pressed="${isWrong}">No</button>
+            </span></li>`;
+        }
+        const flagHtml = isWrong ? '<span class="nf block text-[13px] text-tomato font-semibold">Not in it</span>' : isYes ? '<span class="block text-[13px] font-semibold">You said yes</span>' : '';
         return `<li class="ing py-2 border-b border-line/60" data-wrong="${isWrong}">${editable
-          ? `<button type="button" class="ing-btn w-full text-left" data-item="${esc(i.item)}" aria-pressed="${isWrong}">${inner}</button>`
-          : inner}</li>`;
+          ? `<button type="button" class="ing-btn w-full text-left" data-item="${esc(i.item)}" aria-pressed="${isWrong}">${inner}${flagHtml}</button>`
+          : inner + flagHtml}</li>`;
       }).join('')}</ul>`).join('');
 
     const steps = list(r.instructions).map((s, n) => `
@@ -616,11 +662,11 @@ ${SCHEMA(true)}`;
           ${meta.length ? `<p class="font-mono text-sm mt-3">${meta.join('  ·  ')}</p>` : ''}
           ${b.feedback ? `<p class="mt-3 text-sm"><span class="font-semibold">${b.feedback.by === 'cook' ? 'The cook rated it' : 'You rated it'}</span> ${b.feedback.closeness}% · ${esc(closeWord(b.feedback.closeness))}</p>` : ''}
 
-          ${list(r.changes).length ? `<div class="mt-6">${ticketHead(`Changes since version ${b.n - 1}`)}<ul class="text-[15px]">${list(r.changes).map(c => `<li class="grid grid-cols-[1rem_1fr] gap-2 py-1"><span class="text-tomato font-bold">/</span><span>${esc(c)}</span></li>`).join('')}</ul></div>` : ''}
+          ${b.n > 1 && list(r.changes).length ? `<div class="mt-6">${ticketHead(`Changes since version ${b.n - 1}`)}<ul class="text-[15px]">${list(r.changes).map(c => `<li class="grid grid-cols-[1rem_1fr] gap-2 py-1"><span class="text-tomato font-bold">/</span><span>${esc(c)}</span></li>`).join('')}</ul></div>` : ''}
 
           <div class="mt-6">
             ${ticketHead('Ingredients')}
-            ${guesses ? `<p class="text-[13px] text-mute -mt-1">${guesses} ${guesses === 1 ? 'guess' : 'guesses'}. These are the most likely to be wrong.</p>` : ''}
+            ${guesses ? `<p class="text-[13px] text-mute -mt-1">${guesses} ${guesses === 1 ? 'guess' : 'guesses'}. These are the most likely to be wrong.${editable ? ' Say yes or no if you know.' : ''}</p>` : ''}
             ${editable ? `<p class="text-[13px] text-mute">Tap anything that shouldn't be there.</p>` : ''}
             <div class="text-[15px]">${ingHtml}</div>
           </div>
@@ -675,7 +721,8 @@ ${SCHEMA(true)}`;
         </div>
 
         <div class="bg-paper border border-line p-4">
-          <label for="fb-notes" class="font-semibold text-[17px] block mb-1">What else was off?</label>
+          <label for="fb-notes" class="font-semibold text-[17px] block">What else was off?</label>
+          <p class="text-[13px] text-mute mb-2">Or tap the mic on your keyboard and just say it.</p>
           <p id="fb-wrong" class="text-[13px] text-tomato mb-2 hidden"></p>
           <textarea id="fb-notes" class="field h-28" maxlength="1500" placeholder="e.g. salad should be fresh, not pickled. Skin needs to be crispier.">${esc(draft.notes)}</textarea>
         </div>
@@ -705,7 +752,7 @@ ${SCHEMA(true)}`;
     const isLatest = b === latest;
     const canFeedback = isLatest && !d.found && !b.feedback;
     if (canFeedback && (!draft || draft.id !== d.id || draft.n !== b.n)) {
-      draft = { id: d.id, n: b.n, closeness: 50, adjust: Object.fromEntries(FLAVORS.map(f => [f.key, 0])), wrong: [], notes: '', by: 'me' };
+      draft = { id: d.id, n: b.n, closeness: 50, adjust: Object.fromEntries(FLAVORS.map(f => [f.key, 0])), wrong: [], confirmed: [], notes: '', by: 'me' };
     }
 
     const stubs = d.batches.map(x => {
@@ -714,7 +761,7 @@ ${SCHEMA(true)}`;
       const hot = v !== null && v >= 90;
       return `<button data-n="${x.n}" class="stub shrink-0 w-16 border ${on ? 'border-ink bg-paper' : 'border-line'} px-2 py-1.5 text-left" aria-current="${on}">
         <span class="block font-mono text-[11px] text-mute">V${x.n}</span>
-        <span class="block cond font-black text-xl leading-none ${hot ? 'text-tomato' : ''}">${v === null ? '—' : v + '%'}</span>
+        <span class="block cond font-black text-xl leading-none ${hot ? 'text-tomato' : ''}">${v === null ? '–' : v + '%'}</span>
         <span class="block h-1 mt-1 bg-line"><span class="block h-full ${hot ? 'bg-tomato' : 'bg-ink'}" style="width:${v || 0}%"></span></span>
       </button>`;
     }).join('');
@@ -748,7 +795,7 @@ ${SCHEMA(true)}`;
 
     setSecondary('Back', homeView);
     if (canFeedback) {
-      const commit = () => { b.feedback = { closeness: draft.closeness, adjust: { ...draft.adjust }, wrong: [...draft.wrong], notes: draft.notes.trim(), by: draft.by }; };
+      const commit = () => { b.feedback = { closeness: draft.closeness, adjust: { ...draft.adjust }, wrong: [...draft.wrong], confirmed: [...draft.confirmed], notes: draft.notes.trim(), by: draft.by }; };
       document.querySelectorAll('.seg-by button').forEach(btn => btn.onclick = () => {
         draft.by = btn.dataset.by;
         btn.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === btn));
@@ -775,8 +822,11 @@ ${SCHEMA(true)}`;
       $('fb-notes').oninput = e => { draft.notes = e.target.value; };
       const renderWrong = () => {
         const el = $('fb-wrong');
-        el.textContent = draft.wrong.length ? 'Not in it: ' + draft.wrong.join(', ') : '';
-        el.classList.toggle('hidden', !draft.wrong.length);
+        const lines = [];
+        if (draft.wrong.length) lines.push('Not in it: ' + draft.wrong.join(', '));
+        if (draft.confirmed.length) lines.push('Yes, it has: ' + draft.confirmed.join(', '));
+        el.textContent = lines.join('. ');
+        el.classList.toggle('hidden', !lines.length);
       };
       renderWrong();
       document.querySelectorAll('.ing-btn').forEach(btn => btn.onclick = () => {
@@ -788,6 +838,17 @@ ${SCHEMA(true)}`;
         const flag = btn.querySelector('.nf');
         if (on && !flag) btn.insertAdjacentHTML('beforeend', '<span class="nf block text-[13px] text-tomato font-semibold">Not in it</span>');
         if (!on && flag) flag.remove();
+        renderWrong();
+      });
+      document.querySelectorAll('.guess-btn').forEach(btn => btn.onclick = () => {
+        const item = btn.dataset.item, ans = btn.dataset.ans;
+        const was = btn.getAttribute('aria-pressed') === 'true';
+        draft.wrong = draft.wrong.filter(x => x !== item);
+        draft.confirmed = draft.confirmed.filter(x => x !== item);
+        if (!was) (ans === 'yes' ? draft.confirmed : draft.wrong).push(item);
+        const li = btn.closest('.ing');
+        li.querySelectorAll('.guess-btn').forEach(x => x.setAttribute('aria-pressed', !was && x === btn));
+        li.dataset.wrong = draft.wrong.includes(item);
         renderWrong();
       });
       updateActions();
