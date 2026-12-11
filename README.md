@@ -26,7 +26,9 @@ If a dish has a name (and no written notes), version 1 comes from free recipe co
 - [TheMealDB](https://www.themealdb.com): dishes from 195 countries. Uses the free test key `1`, which is meant for development and testing; buy a supporter key before a public launch and put it in `MEALDB`.
 - [Wikibooks Cookbook](https://en.wikibooks.org/wiki/Cookbook:Table_of_Contents): thousands of recipes from around the world, shared under CC BY-SA 4.0. The app credits and links the original on the recipe and in anything sent from it.
 
-Both are asked at once and the closest name match wins. Vague names (like just "chicken") are not matched.
+- [Wikidata](https://www.wikidata.org): not recipes, but it knows dishes by their names in many languages and local spellings (CC0). If nothing matches, the app asks Wikidata for the dish's other names (Benachin is jollof rice) and searches again.
+
+The collections are asked at once and the closest name match wins. Vague names (like just "chicken") are not matched.
 
 ## Turning it into a phone app
 

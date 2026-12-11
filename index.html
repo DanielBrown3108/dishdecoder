@@ -702,12 +702,47 @@ ${PATCH_SCHEMA}`;
     }
     return null;
   }
-  // Ask every collection at once and keep the closest match.
+  // Wikidata (CC0) knows dishes by their names in many languages and local spellings.
+  // Used when nothing matches, to find the name a dish goes by in the recipe collections.
+  const WIKIDATA = 'https://www.wikidata.org/w/api.php';
+  const FOOD_DESC = /\b(dish|food|soup|stew|bread|cake|dessert|pastry|sauce|salad|snack|curry|noodles?|rice|dumplings?|porridge|condiment|sweet|cuisine|meal|sandwich|pie|biscuit|cookie|confection|delicacy|speciality|specialty|fritters?|pancakes?|flatbread|pudding|casserole|kebab|skewer|beverage|drink)\b/i;
+  async function otherNames(name) {
+    const opts = { headers: { 'Api-User-Agent': 'GhostPlate/1.0 (https://danielbrown3108.github.io/dishdecoder/)' } };
+    const langs = [...new Set([(navigator.language || 'en').slice(0, 2).toLowerCase(), 'en'])];
+    const ids = [];
+    for (const lang of langs) {
+      const q = new URLSearchParams({ action: 'wbsearchentities', search: name, language: lang, uselang: 'en', type: 'item', limit: '7', format: 'json', origin: '*' });
+      const data = await getJSON(WIKIDATA + '?' + q, opts).catch(() => null);
+      for (const r of list(data && data.search)) if (FOOD_DESC.test(r.description || '') && !ids.includes(r.id)) ids.push(r.id);
+      if (ids.length) break;
+    }
+    if (!ids.length) return [];
+    const q = new URLSearchParams({ action: 'wbgetentities', ids: ids.slice(0, 2).join('|'), props: 'labels|aliases', languages: 'en', format: 'json', origin: '*' });
+    const data = await getJSON(WIKIDATA + '?' + q, opts).catch(() => null);
+    const names = [];
+    for (const id of ids.slice(0, 2)) {
+      const e = data && data.entities && data.entities[id]; if (!e) continue;
+      if (e.labels && e.labels.en) names.push(e.labels.en.value);
+      list(e.aliases && e.aliases.en).slice(0, 3).forEach(a => names.push(a.value));
+    }
+    const seen = new Set([words(name).join(' ')]);
+    return names.filter(n => { const k = words(n).join(' '); if (!k || seen.has(k)) return false; seen.add(k); return true; }).slice(0, 4);
+  }
+  // Ask every collection at once and keep the closest match. If none, try the dish's other names.
   async function findRecipe(name) {
     if (!name || !words(name).length) return null;
-    const found = (await Promise.all([fromMealDB(name), fromWikibooks(name)].map(p => p.catch(() => null)))).filter(Boolean);
-    found.sort((a, b) => b.score - a.score || b.recipe.ingredients.length - a.recipe.ingredients.length);
-    return found[0] ? found[0].recipe : null;
+    const search = async n => {
+      const found = (await Promise.all([fromMealDB(n), fromWikibooks(n)].map(p => p.catch(() => null)))).filter(Boolean);
+      found.sort((a, b) => b.score - a.score || b.recipe.ingredients.length - a.recipe.ingredients.length);
+      return found[0] ? found[0].recipe : null;
+    };
+    const direct = await search(name);
+    if (direct) return direct;
+    for (const alt of await otherNames(name).catch(() => [])) {
+      const r = await search(alt);
+      if (r) { r.whatWeThink = `"${name}" is also called ${r.dishName}. This is the usual recipe, from a recipe collection. Rate it and it changes from there.`; return r; }
+    }
+    return null;
   }
 
   // Version 1: try the recipe collections first, unless the person gave their own written recipe.
@@ -1035,7 +1070,7 @@ ${PATCH_SCHEMA}`;
         <p class="font-mono text-xs uppercase text-mute mb-2">Start with</p>
         ${modeButtons(false)}
         <label class="mt-4 h-11 inline-flex items-center text-sm underline underline-offset-2 cursor-pointer">New phone? Load a backup<input id="restoreInput" type="file" accept=".json,application/json" class="sr-only" /></label>
-        <p class="text-[13px] text-mute mt-6">Free to use, no account. If the dish has a name, the first recipe comes from free recipe collections (TheMealDB and Wikibooks Cookbook). ${RELAY_URL ? "Otherwise, and for anything you write in your own words, what you type and any photos go to Google's Gemini AI." : "The AI for everything else is switched off for now while it's being set up."} Your dishes are saved on this phone only.</p>`;
+        <p class="text-[13px] text-mute mt-6">Free to use, no account. If the dish has a name, the first recipe comes from free recipe collections (TheMealDB and Wikibooks Cookbook, with Wikidata to recognise local names). ${RELAY_URL ? "Otherwise, and for anything you write in your own words, what you type and any photos go to Google's Gemini AI." : "The AI for everything else is switched off for now while it's being set up."} Your dishes are saved on this phone only.</p>`;
       bindModes();
       $('restoreInput').onchange = e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) restoreDishes(f); };
       setSecondary(null);
