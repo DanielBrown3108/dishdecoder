@@ -9,7 +9,7 @@ Get a dish right at home: one you miss, one someone still makes (record it befor
 
 Also: tell it what to leave out (allergies), scale a recipe, switch between cups and grams, get a shopping list, send a recipe to someone, and back up your dishes to move phones.
 
-Single-page app (`index.html`) using Puter.js for AI (no API keys). Styles are Tailwind, built ahead of time into `tw.css` so the page loads fast. After changing classes in `index.html`, rebuild it with:
+Single-page app (`index.html`). The AI (Google Gemini) runs through your own small Cloudflare relay with a daily cap, so there's no key in the app and nobody needs an account. Until `RELAY_URL` is set, the AI is off and quick changes from ratings still work. Styles are Tailwind, built ahead of time into `tw.css` so the page loads fast. After changing classes in `index.html`, rebuild it with:
 
 ```
 npm install && npm run css
@@ -17,7 +17,7 @@ npm install && npm run css
 
  Dishes are saved in the browser on your device (photos in IndexedDB). Use Back up / Load a backup on the home screen to keep them safe.
 
-Backup AI: if someone's Puter allowance runs out, the app can switch to a small Cloudflare relay that uses Google Gemini. See `relay/README.md`.
+Setting up the AI relay: see `relay/README.md`.
 
 ## Turning it into a phone app
 
@@ -26,7 +26,7 @@ The site is built to be wrapped as an iPhone and Android app with Capacitor, wit
 - Fonts and styles are stored with the app, and `sw.js` keeps the website working offline.
 - Links people send (rating links, answers) always point at the website, so the person receiving one doesn't need the app.
 - If an answer link opens in the browser instead of the app, the page offers "Copy this answer", and the dish has a "Got their answer? Paste it here" box.
-- Inside the app, the AI goes through the relay first (Puter's sign-in pop-up and upgrade screen aren't a good fit for app stores). The relay accepts the app's origins.
+- The AI goes through the relay, which accepts the app's origins as well as the website.
 - Sharing uses the phone's own share sheet when the Capacitor Share plugin is installed.
 
 When it's time (needs a computer; a Mac for iPhone):

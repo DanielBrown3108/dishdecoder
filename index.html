@@ -23,7 +23,6 @@
   <link rel="preload" href="fonts/archivo-400-900-latin.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="fonts/fonts.css" />
   <link rel="stylesheet" href="tw.css" />
-  <script src="https://js.puter.com/v2/" async></script>
   <style>
     /*
       VOICE   warm but plain; a cook's notebook, not a chatbot
@@ -112,9 +111,9 @@
   const IS_APP = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
   // Links people send each other always point at the website, so they open for anyone, app or not.
   const WEB_URL = 'https://danielbrown3108.github.io/dishdecoder/';
-  // Backup AI for when Puter runs out. Paste the Cloudflare worker address here (see relay/README.md). Empty = off.
+  // The AI: your own Cloudflare relay to Google Gemini, with a daily cap you set (see relay/README.md).
+  // Paste the worker address here. Empty = AI off (quick changes from ratings still work).
   const RELAY_URL = '';
-  const MODELS = ['gpt-5-mini', 'gpt-5-nano', 'gpt-4o-mini']; // cheap models so each person's free Puter allowance lasts
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -163,14 +162,6 @@
 
   // ---------------- UI helpers ----------------
   function showError(msg) { if (msg && msg.text) msg = msg.text; $('error').textContent = msg; $('error').classList.remove('hidden', 'border-ink'); $('error').classList.add('border-tomato'); $('error').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-  function offerSwitch() {
-    $('error').insertAdjacentHTML('beforeend', '<button type="button" id="switchAcct" class="block mt-3 h-11 px-4 border-2 border-ink font-semibold bg-paper active:bg-ink active:text-paper">Use a different Puter account</button>');
-    $('switchAcct').onclick = async () => {
-      try { await puter.auth.signOut(); } catch {}
-      hideError();
-      showInfo('Signed out of Puter. Tap the button again and sign in with the other account.');
-    };
-  }
   function hideError() { $('error').classList.add('hidden'); }
   function setPrimary(label, onClick, disabled = false) {
     $('primaryBtn').classList.toggle('hidden', !label);
@@ -248,32 +239,9 @@
     if (!r.ok || !data.text) throw new Error('backup failed');
     return data.text;
   }
-  const outOfPuter = msg => /limit|quota|insufficient|funds|balance|credit|allowance|payment|too many/i.test(msg);
   async function askAI(prompt, image) {
-    if (RELAY_URL && IS_APP) return askRelay(prompt, image);
-    if (RELAY_URL) {
-      try { return await askPuter(prompt, image); }
-      catch (err) {
-        const msg = String(err?.error?.message || err?.message || err || '');
-        if (!outOfPuter(msg) && typeof puter !== 'undefined') throw err;
-        return askRelay(prompt, image);
-      }
-    }
-    return askPuter(prompt, image);
-  }
-  async function askPuter(prompt, image) {
-    if (typeof puter === 'undefined') throw new Error("Couldn't connect. Check your internet and reload.");
-    for (const model of MODELS) {
-      try {
-        const resp = image ? await puter.ai.chat(prompt, image, false, { model }) : await puter.ai.chat(prompt, false, { model });
-        if (extractText(resp).trim()) return resp;
-      } catch (err) {
-        const msg = String(err?.error?.message || err?.message || err || '');
-        if (/auth|sign|login|cancel|limit|quota|insufficient|funds|balance|credit|allowance|payment/i.test(msg)) throw err;
-        console.warn('Model ' + model + ' failed, trying next:', msg);
-      }
-    }
-    return image ? puter.ai.chat(prompt, image) : puter.ai.chat(prompt);
+    if (!RELAY_URL) throw new Error('ai off');
+    return askRelay(prompt, image);
   }
 
   const RULES = `Rules you must follow:
@@ -367,14 +335,13 @@ Write batch ${last.n + 1}. List every change in "changes".
 ${PATCH_SCHEMA}`;
   }
 
-  function friendlyError(err) {
+  function friendlyError(err, first = false) {
     const msg = String(err?.error?.message || err?.message || err || '');
-    const kept = ' Your feedback is still here.';
-    if (/backup limit/.test(msg)) return { text: "Puter is out, and the backup has hit its limit for today. Try again tomorrow, or sign in with a different Puter account." + kept, switchAccount: true };
-    if (/backup failed/.test(msg)) return "Puter is out, and the backup didn't answer. Try again in a moment." + kept;
-    if (/rate|too many|limit/i.test(msg)) return "You've hit Puter's limit for now. Wait a few minutes and try again." + kept;
-    if (/insufficient|funds|credit|quota|allowance|balance|payment/i.test(msg)) return { text: "The Puter account you're signed in with has used up its free AI allowance. Sign in with a different Puter account to keep going, or add more on Puter." + kept, switchAccount: true };
-    if (/cancel|auth|sign|login|denied/i.test(msg)) return 'The Puter window was closed before you signed in. Tap the button again and sign in to continue.';
+    const kept = first ? ' Your dish is saved, so you can come back to it.' : ' Your feedback is still here.';
+    const quickOk = first ? '' : ' Quick changes from your ratings still work.';
+    if (/ai off/.test(msg)) return "The AI is switched off for now while it's being set up, so new recipes can't be written yet." + quickOk + kept;
+    if (/backup limit/.test(msg)) return "The AI has done all it can for today. It starts again tomorrow." + quickOk + kept;
+    if (/backup failed/.test(msg)) return "The AI didn't answer. Try again in a moment." + kept;
     if (/network|fetch|offline|connect/i.test(msg)) return "Couldn't connect. Check your internet and try again." + kept;
     if (/reading the recipe/i.test(msg)) return msg;
     return "Couldn't get the recipe. Try again in a moment." + kept;
@@ -409,8 +376,7 @@ ${PATCH_SCHEMA}`;
     } catch (err) {
       console.error(err);
       setBusy(false);
-      showError(friendlyError(err));
-      if (friendlyError(err).switchAccount) offerSwitch();
+      showError(friendlyError(err, !d.batches.length));
       return false;
     }
   }
@@ -610,10 +576,7 @@ ${PATCH_SCHEMA}`;
 
   // Read the text off a photo of a recipe card.
   async function readCard(img) {
-    if (!IS_APP && typeof puter !== 'undefined' && puter.ai && puter.ai.img2txt) {
-      try { const t = String(await puter.ai.img2txt(img) || '').trim(); if (t) return t; } catch (e) { if (!RELAY_URL) throw e; }
-    }
-    if (!RELAY_URL) throw new Error('no ocr');
+    if (!RELAY_URL) throw new Error('ai off');
     const out = parseJSON(await askRelay('Copy out all the text on this recipe card or note exactly as written, keeping line breaks. Do not add anything. Respond with JSON: {"text": "the text"}', img));
     return String(out && out.text || '').trim();
   }
@@ -912,8 +875,8 @@ ${PATCH_SCHEMA}`;
         <p class="font-mono text-xs uppercase text-mute mb-2">Start with</p>
         ${modeButtons(false)}
         <label class="mt-4 h-11 inline-flex items-center text-sm underline underline-offset-2 cursor-pointer">New phone? Load a backup<input id="restoreInput" type="file" accept=".json,application/json" class="sr-only" /></label>
-        <p class="text-[13px] text-mute mt-6">Free to use. The first time you ask for a recipe, a Puter window opens. Puter runs the AI. Sign in or make a free account there and you're set.</p>
-        <p class="text-[13px] text-mute mt-2">What you type and any photos go to Puter to write the recipe. Your dishes are saved on this phone only.</p>`;
+        ${RELAY_URL ? '' : `<p class="text-[13px] text-mute mt-6">The AI that writes new recipes is switched off for now while it's being set up. You can still look at the example.</p>`}
+        <p class="text-[13px] text-mute mt-2">Free to use, no account. What you type and any photos are sent to Google's Gemini AI to write the recipe. Your dishes are saved on this phone only.</p>`;
       bindModes();
       $('restoreInput').onchange = e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) restoreDishes(f); };
       setSecondary(null);
@@ -1013,7 +976,7 @@ ${PATCH_SCHEMA}`;
             </div>`).join('')}
         </div>
       </section>
-      <p class="text-[13px] text-mute">First time? A Puter window opens when you tap the button. Sign in or make a free account there. Puter is what writes the recipe.</p>`;
+      ${RELAY_URL ? '' : `<p class="text-[13px] text-mute">The AI is switched off for now while it's being set up, so this can't make a recipe yet.</p>`}`;
 
     FLAVORS.forEach(f => {
       const el = $('s-' + f.key);
@@ -1566,6 +1529,8 @@ ${PATCH_SCHEMA}`;
       if (moved) save();
     }
     if (!routeHash()) homeView();
+    // Puter is no longer used: clear any Puter sign-in it saved on this site.
+    try { for (const st of [localStorage, sessionStorage]) Object.keys(st).filter(k => /^puter/i.test(k)).forEach(k => st.removeItem(k)); } catch {}
     // Ask the browser not to clear saved dishes when space runs low (Safari can otherwise clear unused sites).
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch {}
   })();

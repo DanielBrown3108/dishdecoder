@@ -1,6 +1,6 @@
 # Ghost Plate relay (backup AI)
 
-When someone's free Puter allowance runs out, the app asks this relay instead. The relay asks Google Gemini using your key. The key lives in Cloudflare, never in the app or this repo.
+The app sends recipe requests to this relay, and the relay asks Google Gemini using your key. The key lives in Cloudflare, never in the app or this repo.
 
 ## Set it up (works on a phone)
 

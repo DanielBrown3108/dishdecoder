@@ -1,4 +1,4 @@
-// Ghost Plate relay: a backup AI for when someone's Puter allowance runs out.
+// Ghost Plate relay: the app's AI. Passes recipe requests to Google Gemini, with a daily cap.
 // The Gemini key is NOT in this file. Add it in Cloudflare as a secret named GEMINI_KEY.
 //
 // Settings (Cloudflare > your worker > Settings > Variables and secrets):
