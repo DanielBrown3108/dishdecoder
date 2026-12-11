@@ -109,7 +109,7 @@
   };
   const STORE = 'ghostplate.v1';
   const STEPS = ['Writing the recipe'];
-  const MODELS = ['gpt-5', 'gpt-4.1', 'gpt-4o'];
+  const MODELS = ['gpt-5-mini', 'gpt-5-nano', 'gpt-4o-mini']; // cheap models so each person's free Puter allowance lasts
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -157,7 +157,15 @@
   const getDish = id => dishes.find(d => d.id === id);
 
   // ---------------- UI helpers ----------------
-  function showError(msg) { $('error').textContent = msg; $('error').classList.remove('hidden', 'border-ink'); $('error').classList.add('border-tomato'); $('error').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+  function showError(msg) { if (msg && msg.text) msg = msg.text; $('error').textContent = msg; $('error').classList.remove('hidden', 'border-ink'); $('error').classList.add('border-tomato'); $('error').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+  function offerSwitch() {
+    $('error').insertAdjacentHTML('beforeend', '<button type="button" id="switchAcct" class="block mt-3 h-11 px-4 border-2 border-ink font-semibold bg-paper active:bg-ink active:text-paper">Use a different Puter account</button>');
+    $('switchAcct').onclick = async () => {
+      try { await puter.auth.signOut(); } catch {}
+      hideError();
+      showInfo('Signed out of Puter. Tap the button again and sign in with the other account.');
+    };
+  }
   function hideError() { $('error').classList.add('hidden'); }
   function setPrimary(label, onClick, disabled = false) {
     $('primaryBtn').classList.toggle('hidden', !label);
@@ -234,7 +242,7 @@
         if (extractText(resp).trim()) return resp;
       } catch (err) {
         const msg = String(err?.error?.message || err?.message || err || '');
-        if (/auth|sign|login|cancel|limit|quota|insufficient|funds/i.test(msg)) throw err;
+        if (/auth|sign|login|cancel|limit|quota|insufficient|funds|balance|credit|allowance|payment/i.test(msg)) throw err;
         console.warn('Model ' + model + ' failed, trying next:', msg);
       }
     }
@@ -336,7 +344,7 @@ ${SCHEMA(true)}`;
     const msg = String(err?.error?.message || err?.message || err || '');
     const kept = ' Your feedback is still here.';
     if (/rate|too many|limit/i.test(msg)) return "You've hit Puter's limit for now. Wait a few minutes and try again." + kept;
-    if (/insufficient|funds|credit|quota|allowance/i.test(msg)) return 'Your free Puter allowance has run out for now. It resets each month.' + kept;
+    if (/insufficient|funds|credit|quota|allowance|balance|payment/i.test(msg)) return { text: "The Puter account you're signed in with has used up its free AI allowance. Sign in with a different Puter account to keep going, or add more on Puter." + kept, switchAccount: true };
     if (/cancel|auth|sign|login|denied/i.test(msg)) return 'The Puter window was closed before you signed in. Tap the button again and sign in to continue.';
     if (/network|fetch|offline|connect/i.test(msg)) return "Couldn't connect. Check your internet and try again." + kept;
     if (/reading the recipe/i.test(msg)) return msg;
@@ -364,6 +372,7 @@ ${SCHEMA(true)}`;
       console.error(err);
       setBusy(false);
       showError(friendlyError(err));
+      if (friendlyError(err).switchAccount) offerSwitch();
       return false;
     }
   }
