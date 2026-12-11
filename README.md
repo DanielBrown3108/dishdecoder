@@ -16,3 +16,5 @@ npx tailwindcss@3 -i tw.src.css -o tw.css --minify
 ```
 
  Dishes are saved in the browser on your device (photos in IndexedDB). Use Back up / Load a backup on the home screen to keep them safe.
+
+Backup AI: if someone's Puter allowance runs out, the app can switch to a small Cloudflare relay that uses Google Gemini. See `relay/README.md`.

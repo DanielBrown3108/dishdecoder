@@ -109,6 +109,8 @@
   };
   const STORE = 'ghostplate.v1';
   const STEPS = ['Writing the recipe'];
+  // Backup AI for when Puter runs out. Paste the Cloudflare worker address here (see relay/README.md). Empty = off.
+  const RELAY_URL = '';
   const MODELS = ['gpt-5-mini', 'gpt-5-nano', 'gpt-4o-mini']; // cheap models so each person's free Puter allowance lasts
 
   const $ = id => document.getElementById(id);
@@ -234,7 +236,28 @@
     if (a !== -1 && b > a) { try { return JSON.parse(cleaned.slice(a, b + 1)); } catch {} }
     return null;
   }
+  async function askRelay(prompt, image) {
+    let r;
+    try { r = await fetch(RELAY_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt, image: image || '' }) }); }
+    catch { throw new Error('network: backup'); }
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 429) throw new Error('backup limit');
+    if (!r.ok || !data.text) throw new Error('backup failed');
+    return data.text;
+  }
+  const outOfPuter = msg => /limit|quota|insufficient|funds|balance|credit|allowance|payment|too many/i.test(msg);
   async function askAI(prompt, image) {
+    if (RELAY_URL) {
+      try { return await askPuter(prompt, image); }
+      catch (err) {
+        const msg = String(err?.error?.message || err?.message || err || '');
+        if (!outOfPuter(msg) && typeof puter !== 'undefined') throw err;
+        return askRelay(prompt, image);
+      }
+    }
+    return askPuter(prompt, image);
+  }
+  async function askPuter(prompt, image) {
     if (typeof puter === 'undefined') throw new Error("Couldn't connect. Check your internet and reload.");
     for (const model of MODELS) {
       try {
@@ -343,6 +366,8 @@ ${SCHEMA(true)}`;
   function friendlyError(err) {
     const msg = String(err?.error?.message || err?.message || err || '');
     const kept = ' Your feedback is still here.';
+    if (/backup limit/.test(msg)) return { text: "Puter is out, and the backup has hit its limit for today. Try again tomorrow, or sign in with a different Puter account." + kept, switchAccount: true };
+    if (/backup failed/.test(msg)) return "Puter is out, and the backup didn't answer. Try again in a moment." + kept;
     if (/rate|too many|limit/i.test(msg)) return "You've hit Puter's limit for now. Wait a few minutes and try again." + kept;
     if (/insufficient|funds|credit|quota|allowance|balance|payment/i.test(msg)) return { text: "The Puter account you're signed in with has used up its free AI allowance. Sign in with a different Puter account to keep going, or add more on Puter." + kept, switchAccount: true };
     if (/cancel|auth|sign|login|denied/i.test(msg)) return 'The Puter window was closed before you signed in. Tap the button again and sign in to continue.';
