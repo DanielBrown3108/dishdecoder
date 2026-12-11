@@ -26,6 +26,8 @@ If a dish has a name (and no written notes), version 1 comes from free recipe co
 - [TheMealDB](https://www.themealdb.com): dishes from 195 countries. Uses the free test key `1`, which is meant for development and testing; buy a supporter key before a public launch and put it in `MEALDB`.
 - [Wikibooks Cookbook](https://en.wikibooks.org/wiki/Cookbook:Table_of_Contents): thousands of recipes from around the world, shared under CC BY-SA 4.0. The app credits and links the original on the recipe and in anything sent from it.
 
+- Wikibooks recipe books in German, French, Spanish, Italian, Portuguese and Dutch (CC BY-SA 4.0). Searched only when the English sources have nothing, using the dish's name in that language when Wikidata knows it.
+- [MyMemory](https://mymemory.translated.net) translates those recipes into English: free, no account, about 5,000 characters a day per internet connection. Translated once and stored with the dish. If it's used up, the recipe shows in its own language with a "Translate it" button (try again later) and an "Open in Google Translate" link. Note: people on the same mobile network can share one connection address, and so one allowance.
 - [Wikidata](https://www.wikidata.org): not recipes, but it knows dishes by their names in many languages and local spellings (CC0). If nothing matches, the app asks Wikidata for the dish's other names (Benachin is jollof rice) and searches again.
 
 The collections are asked at once and the closest name match wins. Vague names (like just "chicken") are not matched.

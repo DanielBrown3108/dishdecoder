@@ -585,7 +585,7 @@ ${PATCH_SCHEMA}`;
   // TheMealDB (free test key; 195 cuisines) and Wikibooks Cookbook (CC BY-SA 4.0, thousands of dishes worldwide).
   const MEALDB = 'https://www.themealdb.com/api/json/v1/1/';
   const WIKIBOOKS = 'https://en.wikibooks.org/w/api.php';
-  const STOP = new Set(['the', 'a', 'an', 'and', 'with', 'of', 'my', 'style', 'recipe', 'homemade', 'easy', 'best', 'grandma', 'grandmas', 'mums', 'moms', 'nans', 'aunt', 'auntie', 'aunties', 'de', 'la', 'le', 'el', 'al', 'con']);
+  const STOP = new Set(['the', 'a', 'an', 'and', 'with', 'of', 'my', 'style', 'recipe', 'homemade', 'easy', 'best', 'grandma', 'grandmas', 'mums', 'moms', 'nans', 'aunt', 'auntie', 'aunties', 'de', 'la', 'le', 'el', 'al', 'con', 'alla', 'all', 'allo', 'di', 'del', 'della', 'dei', 'e', 'il', 'lo', 'les', 'du', 'des', 'au', 'aux', 'et', 'a', 'los', 'las', 'y', 'en', 'com', 'do', 'da', 'dos', 'das', 'o', 'der', 'die', 'das', 'mit', 'und', 'nach', 'art', 'het', 'van', 'met']);
   const words = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/'s\b/g, '').replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/)
     .filter(w => w && !STOP.has(w)).map(w => w.length > 3 ? w.replace(/(es|s)$/, '') : w);
   // How well a found title matches what the person typed: 1 = every word matches both ways.
@@ -654,8 +654,8 @@ ${PATCH_SCHEMA}`;
     const end = rest.search(/^==(?!=)[^=].*==\s*$/m);
     return end === -1 ? rest : rest.slice(0, end);
   }
-  function parseWikibooks(src, title) {
-    const ingText = section(src, 'Ingredients'), stepText = section(src, 'Procedure|Directions|Method|Preparation|Instructions|Steps');
+  function parseWikibooks(src, title, cfg = WB_EN) {
+    const ingText = section(src, cfg.ing), stepText = section(src, cfg.steps);
     if (!ingText || !stepText) return null;
     const ingredients = []; let component = 'Ingredients';
     const lines = ingText.split('\n');
@@ -682,11 +682,86 @@ ${PATCH_SCHEMA}`;
     }
     if (ingredients.length < 3 || !instructions.length) return null;
     const info = name => { const m = src.match(new RegExp(`\\|\\s*${name}\\s*=\\s*([^|\\n}]+)`, 'i')); return m ? unwiki(m[1]) : ''; };
-    const name = title.replace(/^Cookbook:/, '');
+    const name = title.replace(/^Cookbook:/, '').split('/').pop().trim();
     return { dishName: name, whatWeThink: 'The usual recipe, from a recipe collection. Rate it and it changes from there.',
-      servings: info('servings'), totalTime: info('time'), difficulty: '', ingredients, instructions, flavorNotes: [],
-      credit: { name: 'Wikibooks Cookbook', url: 'https://en.wikibooks.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_')), title: name, license: 'CC BY-SA 4.0' } };
+      servings: info('servings') || info('Portionen') || info('portions'), totalTime: info('time'), difficulty: '', ingredients, instructions, flavorNotes: [],
+      credit: { name: cfg.lang === 'en' ? 'Wikibooks Cookbook' : `Wikibooks (${LANG_NAME[cfg.lang]})`, url: `https://${cfg.lang}.wikibooks.org/wiki/` + encodeURIComponent(title.replace(/ /g, '_')), title: name, license: 'CC BY-SA 4.0' } };
   }
+  // Wikibooks recipe books in other languages, and the headings their recipes use.
+  const WB_EN = { lang: 'en', ing: 'Ingredients', steps: 'Procedure|Directions|Method|Preparation|Instructions|Steps' };
+  const WB_OTHER = [
+    { lang: 'de', ing: 'Zutaten', steps: 'Zubereitung|Anleitung|Arbeitsschritte|Herstellung' },
+    { lang: 'fr', ing: 'Ingrédients', steps: 'Préparation|Recette|Étapes|Réalisation|Instructions' },
+    { lang: 'es', ing: 'Ingredientes', steps: 'Preparación|Procedimiento|Elaboración|Modo de preparación|Instrucciones' },
+    { lang: 'it', ing: 'Ingredienti', steps: 'Preparazione|Procedimento|Esecuzione' },
+    { lang: 'pt', ing: 'Ingredientes', steps: 'Modo de preparo|Modo de preparação|Preparo|Preparação' },
+    { lang: 'nl', ing: 'Ingrediënten', steps: 'Bereiding|Bereidingswijze' },
+  ];
+  const LANG_NAME = { en: 'English', de: 'German', fr: 'French', es: 'Spanish', it: 'Italian', pt: 'Portuguese', nl: 'Dutch' };
+  async function fromWikibooksIn(cfg, name) {
+    const api = `https://${cfg.lang}.wikibooks.org/w/api.php`;
+    const opts = { headers: { 'Api-User-Agent': 'GhostPlate/1.0 (https://danielbrown3108.github.io/dishdecoder/)' } };
+    const q = new URLSearchParams({ action: 'query', list: 'search', srsearch: name, srnamespace: '0', srlimit: '8', format: 'json', origin: '*' });
+    const data = await getJSON(api + '?' + q, opts).catch(() => null);
+    const hits = list(data && data.query && data.query.search)
+      .filter(h => h.title.includes('/'))
+      .map(h => ({ title: h.title, score: matchScore(name, h.title.split('/').pop()) }))
+      .filter(h => h.score >= .75).sort((a, b) => b.score - a.score).slice(0, 2);
+    for (const h of hits) {
+      const p = new URLSearchParams({ action: 'parse', page: h.title, prop: 'wikitext', redirects: '1', format: 'json', formatversion: '2', origin: '*' });
+      const page = await getJSON(api + '?' + p, opts).catch(() => null);
+      const recipe = page && page.parse && parseWikibooks(page.parse.wikitext || '', page.parse.title || h.title, cfg);
+      if (recipe) { recipe.lang = cfg.lang; return { score: h.score, recipe }; }
+    }
+    return null;
+  }
+
+  // ---- Translation: MyMemory (free, no account, about 5,000 characters a day per person) ----
+  const ABBR = {
+    de: [[/\bEL\b/g, 'Esslöffel'], [/\bTL\b/g, 'Teelöffel'], [/\bMsp\.?/g, 'Messerspitze'], [/\bStk\.?/g, 'Stück']],
+    fr: [[/\bc\.\s?à\s?s\.?/gi, 'cuillère à soupe'], [/\bc\.\s?à\s?c\.?/gi, 'cuillère à café'], [/\bCS\b/g, 'cuillère à soupe'], [/\bcc\b/g, 'cuillère à café']],
+    es: [[/\bcda\.?/gi, 'cucharada'], [/\bcdta\.?/gi, 'cucharadita']],
+    pt: [[/\bc\.\s?\(?sopa\)?/gi, 'colher de sopa'], [/\bc\.\s?\(?chá\)?/gi, 'colher de chá']],
+  };
+  async function mtChunk(text, from) {
+    const q = new URLSearchParams({ q: text, langpair: `${from}|en` });
+    const d = await getJSON('https://api.mymemory.translated.net/get?' + q);
+    const out = d && d.responseData && d.responseData.translatedText;
+    if (!out || d.quotaFinished || +d.responseStatus !== 200 || /MYMEMORY WARNING|QUERY LENGTH LIMIT/i.test(out)) throw new Error('mt');
+    return out;
+  }
+  // Translate many short lines, a few at a time, keeping them lined up.
+  async function mtLines(lines, from) {
+    const out = [];
+    let batch = [];
+    const flush = async () => {
+      if (!batch.length) return;
+      const t = (await mtChunk(batch.join('\n'), from)).split('\n');
+      if (t.length === batch.length) out.push(...t); else for (const one of batch) out.push(await mtChunk(one, from));
+      batch = [];
+    };
+    for (const l of lines) {
+      if (l.length > 450) { await flush(); const parts = l.match(/[^.!?]+[.!?]*\s*/g) || [l]; let acc = []; for (const pc of parts) acc.push(await mtChunk(pc.slice(0, 450), from)); out.push(acc.join(' ')); continue; }
+      if (batch.join('\n').length + l.length > 440) await flush();
+      batch.push(l);
+    }
+    await flush();
+    return out.map(x => x.replace(/\s+/g, ' ').trim());
+  }
+  async function translateRecipe(r) {
+    const from = r.lang;
+    const fix = s => (ABBR[from] || []).reduce((t, [re, w]) => t.replace(re, w), String(s || ''));
+    const ingLines = r.ingredients.map(i => fix([i.amount, i.item].filter(Boolean).join(' ')));
+    const comps = [...new Set(r.ingredients.map(i => i.component))];
+    const [ing, steps, compT] = [await mtLines(ingLines, from), await mtLines(r.instructions.map(fix), from), await mtLines(comps, from)];
+    const compMap = Object.fromEntries(comps.map((c, n) => [c, c === 'Ingredients' ? c : (compT[n] || c)]));
+    r.original = { ingredients: r.ingredients, instructions: r.instructions };
+    r.ingredients = ing.map((line, n) => ({ ...splitLine(line), component: compMap[r.ingredients[n].component] || 'Ingredients', source: 'traditional' }));
+    r.instructions = steps;
+    r.translated = { from, by: 'MyMemory' };
+    return r;
+  }
+
   async function fromWikibooks(name) {
     const opts = { headers: { 'Api-User-Agent': 'GhostPlate/1.0 (https://danielbrown3108.github.io/dishdecoder/)' } };
     const q = new URLSearchParams({ action: 'query', list: 'search', srsearch: name, srnamespace: '102', srlimit: '8', format: 'json', origin: '*' });
@@ -706,7 +781,7 @@ ${PATCH_SCHEMA}`;
   // Used when nothing matches, to find the name a dish goes by in the recipe collections.
   const WIKIDATA = 'https://www.wikidata.org/w/api.php';
   const FOOD_DESC = /\b(dish|food|soup|stew|bread|cake|dessert|pastry|sauce|salad|snack|curry|noodles?|rice|dumplings?|porridge|condiment|sweet|cuisine|meal|sandwich|pie|biscuit|cookie|confection|delicacy|speciality|specialty|fritters?|pancakes?|flatbread|pudding|casserole|kebab|skewer|beverage|drink)\b/i;
-  async function otherNames(name) {
+  async function otherNames(name, withLabels) {
     const opts = { headers: { 'Api-User-Agent': 'GhostPlate/1.0 (https://danielbrown3108.github.io/dishdecoder/)' } };
     const langs = [...new Set([(navigator.language || 'en').slice(0, 2).toLowerCase(), 'en'])];
     const ids = [];
@@ -716,8 +791,8 @@ ${PATCH_SCHEMA}`;
       for (const r of list(data && data.search)) if (FOOD_DESC.test(r.description || '') && !ids.includes(r.id)) ids.push(r.id);
       if (ids.length) break;
     }
-    if (!ids.length) return [];
-    const q = new URLSearchParams({ action: 'wbgetentities', ids: ids.slice(0, 2).join('|'), props: 'labels|aliases', languages: 'en', format: 'json', origin: '*' });
+    if (!ids.length) return withLabels ? { en: [], labels: {} } : [];
+    const q = new URLSearchParams({ action: 'wbgetentities', ids: ids.slice(0, 2).join('|'), props: 'labels|aliases', languages: 'en|' + WB_OTHER.map(c => c.lang).join('|'), format: 'json', origin: '*' });
     const data = await getJSON(WIKIDATA + '?' + q, opts).catch(() => null);
     const names = [];
     for (const id of ids.slice(0, 2)) {
@@ -726,7 +801,11 @@ ${PATCH_SCHEMA}`;
       list(e.aliases && e.aliases.en).slice(0, 3).forEach(a => names.push(a.value));
     }
     const seen = new Set([words(name).join(' ')]);
-    return names.filter(n => { const k = words(n).join(' '); if (!k || seen.has(k)) return false; seen.add(k); return true; }).slice(0, 4);
+    const en = names.filter(n => { const k = words(n).join(' '); if (!k || seen.has(k)) return false; seen.add(k); return true; }).slice(0, 4);
+    if (!withLabels) return en;
+    const labels = {};
+    for (const c of WB_OTHER) for (const id of ids.slice(0, 2)) { const l = data && data.entities && data.entities[id] && data.entities[id].labels && data.entities[id].labels[c.lang]; if (l && !labels[c.lang]) labels[c.lang] = l.value; }
+    return { en, labels };
   }
   // Ask every collection at once and keep the closest match. If none, try the dish's other names.
   async function findRecipe(name) {
@@ -738,11 +817,19 @@ ${PATCH_SCHEMA}`;
     };
     const direct = await search(name);
     if (direct) return direct;
-    for (const alt of await otherNames(name).catch(() => [])) {
+    const other = await otherNames(name, true).then(o => o && o.en ? o : { en: [], labels: {} }).catch(() => ({ en: [], labels: {} }));
+    for (const alt of other.en) {
       const r = await search(alt);
       if (r) { r.whatWeThink = `"${name}" is also called ${r.dishName}. This is the usual recipe, from a recipe collection. Rate it and it changes from there.`; return r; }
     }
-    return null;
+    // Recipe books in other languages, searched by the dish's name in that language when Wikidata knows it.
+    const found = (await Promise.all(WB_OTHER.map(c => fromWikibooksIn(c, other.labels[c.lang] || name).then(f => f && { ...f, score: f.score - (other.labels[c.lang] ? 0 : .05) }).catch(() => null)))).filter(Boolean);
+    found.sort((a, b) => b.score - a.score || b.recipe.ingredients.length - a.recipe.ingredients.length);
+    if (!found[0]) return null;
+    const r = found[0].recipe;
+    r.whatWeThink = `The usual recipe, from the ${LANG_NAME[r.lang]} Wikibooks recipe book. Rate it and it changes from there.`;
+    try { await translateRecipe(r); } catch { /* keep the original; the card offers a Translate button */ }
+    return r;
   }
 
   // Version 1: try the recipe collections first, unless the person gave their own written recipe.
@@ -1070,7 +1157,7 @@ ${PATCH_SCHEMA}`;
         <p class="font-mono text-xs uppercase text-mute mb-2">Start with</p>
         ${modeButtons(false)}
         <label class="mt-4 h-11 inline-flex items-center text-sm underline underline-offset-2 cursor-pointer">New phone? Load a backup<input id="restoreInput" type="file" accept=".json,application/json" class="sr-only" /></label>
-        <p class="text-[13px] text-mute mt-6">Free to use, no account. If the dish has a name, the first recipe comes from free recipe collections (TheMealDB and Wikibooks Cookbook, with Wikidata to recognise local names). ${RELAY_URL ? "Otherwise, and for anything you write in your own words, what you type and any photos go to Google's Gemini AI." : "The AI for everything else is switched off for now while it's being set up."} Your dishes are saved on this phone only.</p>`;
+        <p class="text-[13px] text-mute mt-6">Free to use, no account. If the dish has a name, the first recipe comes from free recipe collections (TheMealDB and Wikibooks recipe books in seven languages, with Wikidata to recognise local names). Recipes in other languages are translated by MyMemory, a free translation service. ${RELAY_URL ? "Otherwise, and for anything you write in your own words, what you type and any photos go to Google's Gemini AI." : "The AI for everything else is switched off for now while it's being set up."} Your dishes are saved on this phone only.</p>`;
       bindModes();
       $('restoreInput').onchange = e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) restoreDishes(f); };
       setSecondary(null);
@@ -1336,7 +1423,7 @@ ${PATCH_SCHEMA}`;
     const when = new Date(b.created).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
     return `
-      <article class="${b.n === lastPrinted.n && d.id === lastPrinted.id ? '' : 'print '}drop-shadow-[0_6px_14px_rgba(20,20,20,.12)] mb-6">
+      <article ${r.lang && !r.translated && LANG_NAME[r.lang] ? `lang="${r.lang}" ` : ''}class="${b.n === lastPrinted.n && d.id === lastPrinted.id ? '' : 'print '}drop-shadow-[0_6px_14px_rgba(20,20,20,.12)] mb-6">
         <div class="perf bg-paper"></div>
         <div class="bg-paper px-5 pb-6">
           <div class="flex justify-between font-mono text-xs text-mute pt-2 pb-4 border-b border-dashed border-line">
@@ -1347,6 +1434,14 @@ ${PATCH_SCHEMA}`;
           ${r.whatWeThink ? `<p class="text-mute mt-2">${esc(r.whatWeThink)}</p>` : ''}
           ${meta.length ? `<p class="font-mono text-sm mt-3">${meta.join('  ·  ')}</p>` : ''}
           ${r.credit && /^https:\/\/(www\.themealdb\.com|en\.wikibooks\.org)\//.test(r.credit.url || '') ? `<p class="text-[13px] text-mute mt-2">${b.n === 1 ? 'From' : 'Started from'} <a class="underline underline-offset-2" href="${esc(r.credit.url)}" target="_blank" rel="noopener">${esc(r.credit.name)}: ${esc(r.credit.title)}</a>${r.credit.license ? ` (${esc(r.credit.license)})` : ''}.</p>` : ''}
+          ${r.translated && LANG_NAME[r.translated.from] ? `<p class="text-[13px] text-mute mt-1">Translated from ${LANG_NAME[r.translated.from]} by machine (MyMemory), so a few words may be off.</p>` : ''}
+          ${r.lang && r.lang !== 'en' && !r.translated && LANG_NAME[r.lang] ? `<div class="mt-3 border border-line p-3 text-[13px]">
+            <p>This recipe is in ${LANG_NAME[r.lang]}.</p>
+            ${shared ? '' : `<div class="flex flex-wrap gap-2 mt-2">
+              <button type="button" class="tr-btn h-10 px-3 border-2 border-ink font-semibold">Translate it</button>
+              <a class="h-10 px-3 border border-line font-semibold inline-flex items-center" target="_blank" rel="noopener" href="https://translate.google.com/?sl=${r.lang}&tl=en&op=translate&text=${encodeURIComponent(recipeText(r).slice(0, 4500))}">Open in Google Translate</a>
+            </div>`}
+          </div>` : ''}
           ${b.quick ? `<p class="text-[13px] text-mute mt-2">Changed straight from your ratings, no AI. Amounts only, so check the changes below.</p>` : ''}
           ${hits.length ? `<p class="mt-4 border-l-4 border-tomato bg-counter p-3 text-sm"><span class="font-semibold">Heads up:</span> this has ${esc(hits.map(h => h[0]).join(', '))}, and you said to leave out ${esc([...new Set(hits.map(h => h[1]))].join(', '))}. ${editable ? 'Write this version again, or cross it out below.' : 'Leave it out when you cook.'}</p>` : ''}
           ${b.feedback ? `<p class="mt-3 text-sm"><span class="font-semibold">${b.feedback.from ? esc(b.feedback.from) + ' rated it' : b.feedback.by === 'cook' ? 'The cook rated it' : b.feedback.by === 'friend' ? 'Someone else rated it' : 'You rated it'}</span> ${b.feedback.closeness}% · ${esc(closeWord(b.feedback.closeness))}</p>` : ''}
@@ -1619,6 +1714,12 @@ ${PATCH_SCHEMA}`;
     };
     document.querySelector('.send-btn').onclick = e => shareText(b.recipe.dishName || 'Recipe', recipeText(b.recipe, d), e.target, 'Send recipe');
     document.querySelector('.shop-btn').onclick = () => shoppingSheet(d, b);
+    const trBtn = document.querySelector('.tr-btn');
+    if (trBtn) trBtn.onclick = async () => {
+      trBtn.disabled = true; trBtn.textContent = 'Translating...';
+      try { await translateRecipe(b.recipe); d.updated = Date.now(); save(); fromPop = true; try { dishView(d.id, showN); } finally { fromPop = false; } }
+      catch { trBtn.disabled = false; trBtn.textContent = 'Translate it'; showError("Couldn't translate it right now. The free translations may be used up for today. Try again tomorrow, or use Open in Google Translate."); }
+    };
     document.querySelectorAll('[data-scale]').forEach(x => x.onclick = () => { d.scale = +x.dataset.scale; save(); fromPop = true; try { dishView(d.id, showN); } finally { fromPop = false; } });
     document.querySelectorAll('[data-units]').forEach(x => x.onclick = () => { prefs.units = x.dataset.units; savePrefs(); fromPop = true; try { dishView(d.id, showN); } finally { fromPop = false; } });
     if ($('avoidEdit')) $('avoidEdit').onclick = () => {
