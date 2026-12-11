@@ -20,9 +20,8 @@
   <link rel="manifest" href="manifest.json" />
   <meta name="apple-mobile-web-app-title" content="Ghost Plate" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="preload" href="fonts/archivo-400-900-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="fonts/fonts.css" />
   <link rel="stylesheet" href="tw.css" />
   <script src="https://js.puter.com/v2/" async></script>
   <style>
@@ -109,6 +108,10 @@
   };
   const STORE = 'ghostplate.v1';
   const STEPS = ['Writing the recipe'];
+  // ---- Platform: the same code runs as a website and, later, inside a phone app (Capacitor). ----
+  const IS_APP = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+  // Links people send each other always point at the website, so they open for anyone, app or not.
+  const WEB_URL = 'https://danielbrown3108.github.io/dishdecoder/';
   // Backup AI for when Puter runs out. Paste the Cloudflare worker address here (see relay/README.md). Empty = off.
   const RELAY_URL = '';
   const MODELS = ['gpt-5-mini', 'gpt-5-nano', 'gpt-4o-mini']; // cheap models so each person's free Puter allowance lasts
@@ -247,6 +250,7 @@
   }
   const outOfPuter = msg => /limit|quota|insufficient|funds|balance|credit|allowance|payment|too many/i.test(msg);
   async function askAI(prompt, image) {
+    if (RELAY_URL && IS_APP) return askRelay(prompt, image);
     if (RELAY_URL) {
       try { return await askPuter(prompt, image); }
       catch (err) {
@@ -527,6 +531,8 @@ ${SCHEMA(true)}`;
 
   // ---------------- Sharing and backup ----------------
   async function shareText(title, text, btn, idle) {
+    const NativeShare = IS_APP && window.Capacitor.Plugins && window.Capacitor.Plugins.Share;
+    if (NativeShare) { try { await NativeShare.share({ title, text, dialogTitle: title }); return; } catch (e) { if (/cancel/i.test(String(e && e.message))) return; } }
     try {
       if (navigator.share) { await navigator.share({ title, text }); return; }
     } catch (e) { if (e && e.name === 'AbortError') return; }
@@ -584,7 +590,7 @@ ${SCHEMA(true)}`;
     if (str[0] === 'z') bytes = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
     return JSON.parse(new TextDecoder().decode(bytes));
   }
-  const appUrl = () => location.origin + location.pathname;
+  const appUrl = () => (IS_APP || !/^https?:$/.test(location.protocol)) ? WEB_URL : location.origin + location.pathname;
   function showInfo(msg) { $('error').textContent = msg; $('error').classList.remove('hidden', 'border-tomato'); $('error').classList.add('border-ink'); }
   const zeroAdjust = () => Object.fromEntries(FLAVORS.map(f => [f.key, 0]));
 
@@ -647,7 +653,14 @@ ${SCHEMA(true)}`;
     const from = String(fb.from || '').slice(0, 40);
     const said = `${from || 'They'} said ${Math.max(0, Math.min(100, +fb.closeness || 0))}% close.${list(fb.wrong).length ? ' Not in it: ' + list(fb.wrong).join(', ') + '.' : ''}${fb.notes ? ' Notes: "' + String(fb.notes).slice(0, 400) + '"' : ''}`;
     const d = getDish(data.id);
-    if (!d) { homeView(); return showError(`That answer is for a dish that isn't on this phone. Open it on the phone you sent it from. ${said}`); }
+    if (!d) {
+      homeView();
+      showError(`That answer is for a dish that isn't saved here. If the dish is in the Ghost Plate app, copy this answer, open the dish in the app and paste it under "Got their answer?". ${said}`);
+      const link = WEB_URL + '#reply=' + str;
+      $('error').insertAdjacentHTML('beforeend', '<button type="button" id="copyAnswer" class="block mt-3 h-11 px-4 border-2 border-ink font-semibold bg-paper active:bg-ink active:text-paper">Copy this answer</button>');
+      $('copyAnswer').onclick = e => navigator.clipboard?.writeText(link).then(() => { e.target.textContent = 'Copied'; }).catch(() => {});
+      return;
+    }
     const b = d.batches.find(x => x.n === data.n), latest = d.batches.at(-1);
     if (!b || b !== latest || b.feedback || d.found) {
       dishView(d.id);
@@ -1114,6 +1127,11 @@ ${SCHEMA(true)}`;
           <p class="font-semibold">Not the one tasting it?</p>
           <p class="text-[13px] text-mute mb-3">Send this version as a link. They rate it on their phone, no app or account needed, and send it back.</p>
           <button type="button" id="askBtn" class="h-11 px-4 border-2 border-ink font-semibold active:bg-ink active:text-paper">${askLabel}</button>
+          <button type="button" id="pasteToggle" class="block mt-3 text-[13px] underline underline-offset-2">Got their answer? Paste it here</button>
+          <div id="pasteBox" class="hidden mt-2">
+            <input id="pasteInput" class="field" placeholder="Paste the link they sent" autocomplete="off" />
+            <button type="button" id="pasteUse" class="mt-2 h-11 px-4 border-2 border-ink font-semibold active:bg-ink active:text-paper">Use it</button>
+          </div>
         </div>` : ''}
         ${!d.shared && d.mode === 'still' && d.taster ? `
         <div class="bg-paper border border-line p-4 mb-3">
@@ -1316,6 +1334,14 @@ ${SCHEMA(true)}`;
       };
       bindFeedback(updateActions);
       if ($('askBtn')) $('askBtn').onclick = e => askSomeone(d, b, e.target, e.target.textContent);
+      if ($('pasteToggle')) {
+        $('pasteToggle').onclick = () => { $('pasteBox').classList.toggle('hidden'); $('pasteInput').focus(); };
+        $('pasteUse').onclick = () => {
+          const m = $('pasteInput').value.match(/#reply=([A-Za-z0-9_%-]+)/);
+          if (!m) return showError("That isn't an answer link. It should be the whole link they sent back.");
+          applyReply(m[1]);
+        };
+      }
       updateActions();
     } else if (!isLatest) {
       setPrimary(`Go to version ${latest.n}`, () => { dishView(d.id); window.scrollTo({ top: 0, behavior: 'smooth' }); });
@@ -1355,6 +1381,7 @@ ${SCHEMA(true)}`;
     if (!routeHash()) homeView();
   })();
   window.addEventListener('hashchange', () => { if (!busy) routeHash(); });
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && !IS_APP) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 </script>
 </body>

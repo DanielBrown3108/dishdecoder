@@ -1,0 +1,15 @@
+{
+  "name": "ghost-plate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Get a dish right at home.",
+  "scripts": {
+    "css": "tailwindcss -c tailwind.config.js -i tw.src.css -o tw.css --minify",
+    "www": "npm run css && node scripts/build-www.mjs",
+    "app:add": "npm run www && npx cap add android && npx cap add ios",
+    "app:sync": "npm run www && npx cap sync"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.19"
+  }
+}

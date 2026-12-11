@@ -3,7 +3,7 @@
 //
 // Settings (Cloudflare > your worker > Settings > Variables and secrets):
 //   GEMINI_KEY       secret, required. Your Google AI Studio key.
-//   ALLOWED_ORIGINS  optional. Comma separated. Default: https://danielbrown3108.github.io
+//   ALLOWED_ORIGINS  optional. Comma separated. Default: the website plus the iPhone and Android app
 //   DAILY_CAP        optional. Most answers per day for everyone together. Default: 150
 //   MODEL            optional. A Gemini model name. Default: newest Flash model the key can use.
 // Optional KV binding named LIMITS turns on the daily cap. Without it there is no cap.
@@ -52,7 +52,7 @@ async function underCap(env) {
 
 export default {
   async fetch(request, env) {
-    const allowed = (env.ALLOWED_ORIGINS || 'https://danielbrown3108.github.io').split(',').map(s => s.trim()).filter(Boolean);
+    const allowed = (env.ALLOWED_ORIGINS || 'https://danielbrown3108.github.io,capacitor://localhost,https://localhost').split(',').map(s => s.trim()).filter(Boolean);
     const origin = request.headers.get('Origin') || '';
     if (!allowed.includes(origin)) return new Response('Not allowed', { status: 403 });
     const headers = cors(origin);
