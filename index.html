@@ -364,7 +364,7 @@ ${history}
 
 Write batch ${last.n + 1}. List every change in "changes".
 
-${SCHEMA(true)}`;
+${PATCH_SCHEMA}`;
   }
 
   function friendlyError(err) {
@@ -386,7 +386,16 @@ ${SCHEMA(true)}`;
     try {
       const prompt = d.batches.length ? nextPrompt(d) : firstPrompt(d);
       const text = extractText(await askAI(prompt, d.photo));
-      const recipe = parseJSON(text);
+      const parsed = parseJSON(text);
+      const prev = d.batches.at(-1);
+      const recipe = prev ? applyPatch(prev.recipe, parsed) : parsed;
+      if (recipe && prev) {
+        // Belt and braces: anything rejected before stays out, anything confirmed stops being a guess.
+        const banned = d.batches.flatMap(b => b.feedback ? b.feedback.wrong : []);
+        const kept = d.batches.flatMap(b => b.feedback ? list(b.feedback.confirmed) : []);
+        recipe.ingredients = list(recipe.ingredients).filter(i => i && !banned.some(w => sameItem(w, i.item)));
+        recipe.ingredients.forEach(i => { if (i.source === 'guess' && kept.some(k => sameItem(k, i.item))) { i.source = 'feedback'; delete i.why; } });
+      }
       if (!recipe || !list(recipe.ingredients).length) throw new Error("Something went wrong reading the recipe. Try again.");
       d.batches.push({ n: d.batches.length + 1, created: Date.now(), recipe, feedback: null });
       d.updated = Date.now();
@@ -544,12 +553,36 @@ ${SCHEMA(true)}`;
     const day = new Date(); const name = `ghost-plate-backup-${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}.json`;
     const file = new File([data], name, { type: 'application/json' });
     try {
-      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'Ghost Plate backup' }); return; }
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'Ghost Plate backup' }); backedUp(); return; }
     } catch (e) { if (e && e.name === 'AbortError') return; }
     const url = URL.createObjectURL(file);
     const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     if (btn) { btn.textContent = 'Saved'; setTimeout(() => btn.textContent = 'Back up', 1800); }
+    backedUp();
+  }
+  function backedUp() { prefs.lastBackup = Date.now(); savePrefs(); const el = $('lastBackup'); if (el) el.textContent = backupLine(); }
+  function backupLine() {
+    if (!prefs.lastBackup) return 'No backup yet.';
+    const days = Math.floor((Date.now() - prefs.lastBackup) / 864e5);
+    return 'Last backup: ' + (days < 1 ? 'today' : days === 1 ? 'yesterday' : days + ' days ago') + '.';
+  }
+  // Data from a backup file or a link is not trusted: keep it to the shapes the app expects.
+  const PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+  const toN = (v, lo = 1) => Math.max(lo, parseInt(v, 10) || lo);
+  function cleanDish(x) {
+    x.id = String(x.id).replace(/[^\w-]/g, '').slice(0, 64);
+    if (!x.id) return null;
+    if (x.photo && !PHOTO_RE.test(x.photo)) delete x.photo;
+    if (!MODES[x.mode]) x.mode = 'gone';
+    x.found = x.found ? toN(x.found) : null;
+    x.scale = [.5, 1, 2, 3].includes(+x.scale) ? +x.scale : 1;
+    x.batches = x.batches.filter(b => b && b.recipe && typeof b.recipe === 'object').map((b, i) => {
+      b.n = i + 1;
+      if (b.feedback) b.feedback.closeness = Math.max(0, Math.min(100, Math.round(+b.feedback.closeness || 0)));
+      return b;
+    });
+    return x;
   }
   async function restoreDishes(file) {
     try {
@@ -558,7 +591,7 @@ ${SCHEMA(true)}`;
       if (!incoming) throw new Error('bad');
       let added = 0, updated = 0;
       for (const x of incoming) {
-        if (!x || !x.id || !x.memory || !Array.isArray(x.batches) || !x.flavors) continue;
+        if (!x || !x.id || !x.memory || !Array.isArray(x.batches) || !x.flavors || !cleanDish(x)) continue;
         const cur = getDish(x.id);
         if (!cur) { dishes.push(x); added++; }
         else if ((x.updated || 0) > (cur.updated || 0)) { dishes[dishes.indexOf(cur)] = x; updated++; }
@@ -574,6 +607,117 @@ ${SCHEMA(true)}`;
       showError("That file isn't a Ghost Plate backup.");
     }
   }
+
+  // Read the text off a photo of a recipe card.
+  async function readCard(img) {
+    if (!IS_APP && typeof puter !== 'undefined' && puter.ai && puter.ai.img2txt) {
+      try { const t = String(await puter.ai.img2txt(img) || '').trim(); if (t) return t; } catch (e) { if (!RELAY_URL) throw e; }
+    }
+    if (!RELAY_URL) throw new Error('no ocr');
+    const out = parseJSON(await askRelay('Copy out all the text on this recipe card or note exactly as written, keeping line breaks. Do not add anything. Respond with JSON: {"text": "the text"}', img));
+    return String(out && out.text || '').trim();
+  }
+
+  // ---------------- Quick changes: simple feedback is handled on the phone, no AI ----------------
+  // Only small seasoning items are nudged. A flavor with no matching seasoning goes to the AI instead,
+  // because the rule is never to add an ingredient just to hit a flavor.
+  const FLAVOR_ITEMS = {
+    heat: /\bchil(?:i|li|e)s?\b|\bchil(?:l)?ies\b|scotch bonnet|habanero|jalape|cayenne|serrano|bird'?s.?eye|pepper flakes?|hot sauce|sriracha|gochu(?:jang|garu)|harissa|sambal|chipotle|wasabi|horseradish|peri.?peri|piri.?piri|tabasco|thai peppers?/i,
+    acidity: /\blimes?\b(?! leaf| leaves)|\blemons?\b|lemon juice|lime juice|vinegar|tamarind|sumac|calamansi|kalamansi|verjuice/i,
+    sweetness: /sugar(?! snap)|honey|maple syrup|golden syrup|molasses|jaggery|agave|mirin|condensed milk|treacle/i,
+    umami: /soy sauce|tamari|fish sauce|miso|parmesan|parmigiano|anchov|oyster sauce|\bmsg\b|worcestershire|dashi|bouillon|stock cube|shrimp paste|doenjang|maggi|nutritional yeast|tomato paste|bonito/i,
+    smokiness: /smoked paprika|liquid smoke|chipotle|smoked salt|lapsang/i,
+  };
+  const FLAVOR_SAY = { heat: ['more heat', 'less heat'], acidity: ['more sour', 'less sour'], sweetness: ['sweeter', 'less sweet'], umami: ['more savoury', 'less savoury'], smokiness: ['smokier', 'less smoky'] };
+  const NUDGE = { '-2': .5, '-1': .75, '1': 4 / 3, '2': 1.75 };
+  const itemKey = s => String(s || '').toLowerCase().replace(/\(.*?\)/g, '').split(',')[0].trim();
+  const sameItem = (a, b) => a === b || itemKey(a) === itemKey(b);
+  const shortName = s => String(s || '').replace(/\s*\(.*?\)/g, '').split(',')[0].trim();
+  function nudgeAmount(amount, factor) {
+    const raw = String(amount ?? '').replace(/, go (heavier|lighter) than last time$/, '').trim();
+    const pre = (raw.match(/^(about|around|roughly)\s+/i) || [''])[0];
+    const s = raw.slice(pre.length);
+    const n = readNum(s);
+    if (!n) return raw + (factor > 1 ? ', go heavier than last time' : ', go lighter than last time');
+    const rest = s.slice(n[1]).trim();
+    if (/^(-|–|to)\s*\d/.test(rest) || UNIT_RE.test(rest)) return fmtAmount(raw, factor, 'asis');   // ranges and measured amounts
+    // a count, like "1 scotch bonnet": keep to halves (quarters below one)
+    const step = n[0] < 1 ? .25 : .5;
+    let q = Math.max(.25, Math.round(n[0] * factor / step) * step);
+    if (q === n[0]) q = Math.max(.25, n[0] + (factor > 1 ? step : -step));
+    if (q === n[0]) return raw;
+    return pre + fracStr(q) + (rest ? ' ' + rest : '');
+  }
+  // Returns a new recipe, or null when the feedback needs the AI.
+  function quickRecipe(d, prev, fb) {
+    if (fb.notes) return null;
+    const asked = FLAVORS.filter(f => fb.adjust[f.key]);
+    if (!asked.length && !fb.wrong.length) return null;
+    const r = JSON.parse(JSON.stringify(prev));
+    delete r.changes;
+    const changes = [];
+    const before = list(r.ingredients).length;
+    const removed = list(r.ingredients).filter(i => fb.wrong.some(w => sameItem(w, i.item)));
+    r.ingredients = list(r.ingredients).filter(i => !removed.includes(i));
+    if (!r.ingredients.length && before) return null;
+    for (const i of removed) {
+      changes.push(`Took out the ${shortName(i.item).toLowerCase()}.`);
+      const word = itemKey(i.item).split(/\s+/).filter(w => w.length > 2).pop();
+      if (word) r.instructions = list(r.instructions).map(s => new RegExp('\\b' + word.replace(/[^a-z]/g, '') + '\\b', 'i').test(s) && !/\(leave out/.test(s) ? `${s} (leave out the ${shortName(i.item).toLowerCase()})` : s);
+    }
+    for (const f of asked) {
+      const v = fb.adjust[f.key], factor = NUDGE[v];
+      const hits = r.ingredients.filter(i => FLAVOR_ITEMS[f.key].test(i.item || ''));
+      if (!hits.length) return null;
+      for (const i of hits) {
+        const old = String(i.amount ?? '');
+        i.amount = nudgeAmount(old, factor);
+        const say = FLAVOR_SAY[f.key][v > 0 ? 0 : 1];
+        changes.push(old && readNum(old.replace(/^(about|around|roughly)\s+/i, '')) ? `${shortName(i.item)} ${v > 0 ? 'up' : 'down'} from ${old} to ${i.amount} (${say}).` : `${shortName(i.item)}: ${v > 0 ? 'use more' : 'use less'} than last time (${say}).`);
+      }
+    }
+    for (const c of list(fb.confirmed)) {
+      const i = r.ingredients.find(x => sameItem(c, x.item));
+      if (i && i.source === 'guess') { i.source = fb.by === 'cook' ? 'cook' : 'feedback'; delete i.why; changes.push(`Kept the ${shortName(i.item).toLowerCase()}. You said it's in there.`); }
+    }
+    r.changes = changes;
+    if (avoidHits(d, r).length) return null;
+    return r;
+  }
+
+  // ---------------- Short AI answers: after version 1 the AI only sends what changed ----------------
+  function applyPatch(prev, p) {
+    if (!p || typeof p !== 'object') return null;
+    if (Array.isArray(p.ingredients) && p.ingredients.length) return { ...prev, ...p };   // it sent the whole recipe anyway
+    const r = JSON.parse(JSON.stringify(prev));
+    delete r.changes;
+    let ings = list(r.ingredients);
+    const rm = list(p.remove).map(String);
+    ings = ings.filter(i => !rm.some(x => sameItem(x, i.item)));
+    for (const u of list(p.update)) {
+      if (!u || !u.item) continue;
+      const i = ings.find(x => sameItem(u.item, x.item));
+      if (i) { Object.assign(i, u, { item: i.item }); if (u.source && u.source !== 'guess') delete i.why; }
+      else ings.push(u);
+    }
+    for (const a of list(p.add)) if (a && a.item && !ings.some(x => sameItem(a.item, x.item))) ings.push(a);
+    r.ingredients = ings;
+    for (const k of ['whatWeThink', 'servings', 'totalTime', 'difficulty', 'chefTip', 'dishName']) if (p[k]) r[k] = p[k];
+    if (Array.isArray(p.instructions) && p.instructions.length) r.instructions = p.instructions;
+    if (Array.isArray(p.flavorNotes) && p.flavorNotes.length) r.flavorNotes = p.flavorNotes;
+    r.changes = list(p.changes);
+    return r;
+  }
+  const PATCH_SCHEMA = `Respond with ONLY valid JSON (no markdown fences, no commentary). Send ONLY what changes; everything you leave out stays exactly as it was in the previous recipe:
+{
+  "changes": ["each specific change and which piece of feedback it answers"],
+  "remove": ["item names copied exactly from the previous recipe, to take out"],
+  "update": [{"item": "item name copied exactly from the previous recipe", "amount": "new quantity with unit", "source": "only if it changed", "why": "required if source is guess"}],
+  "add": [{"item": "name", "amount": "quantity with unit", "component": "part of the plate", "source": "memory | photo | traditional | feedback | cook | notes | guess", "why": "required for guess"}],
+  "instructions": ["ONLY if any step changes: the full new list of steps. Otherwise leave this key out."],
+  "chefTip": "only if it changes",
+  "whatWeThink": "only if your idea of the dish changed"
+}`;
 
   // ---------------- Rating links (no database: the data rides in the link) ----------------
   const b64url = bytes => { let s = ''; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
@@ -610,7 +754,12 @@ ${SCHEMA(true)}`;
 
   async function rateView(str) {
     let data;
-    try { data = await unpackLink(str); if (!data || data.t !== 'rate' || !data.r) throw 0; }
+    try {
+      data = await unpackLink(str); if (!data || data.t !== 'rate' || !data.r || typeof data.r !== 'object') throw 0;
+      data.n = toN(data.n); data.id = String(data.id).replace(/[^\w-]/g, '').slice(0, 64);
+      if (!MODES[data.mode]) data.mode = 'gone';
+      data.name = String(data.name || 'their dish').slice(0, 120); data.who = String(data.who || '').slice(0, 120); data.avoid = String(data.avoid || '').slice(0, 200);
+    }
     catch { homeView(); return showError("This link doesn't work. It may have been cut off when it was sent. Ask them to send it again."); }
     nav({ v: 'rate', p: str });
     hideError();
@@ -671,9 +820,11 @@ ${SCHEMA(true)}`;
     draft = { id: d.id, n: b.n, closeness: Math.max(0, Math.min(100, Math.round((+fb.closeness || 0) / 5) * 5)), adjust,
       wrong: list(fb.wrong).map(String).slice(0, 50), confirmed: list(fb.confirmed).map(String).slice(0, 50), notes: String(fb.notes || '').slice(0, 1500),
       by: fb.by === 'cook' ? 'cook' : 'friend', from };
+    const had = loadDraft(d.id);
+    const replaced = had && had.n === b.n && (had.from || had.notes || list(had.wrong).length || Object.values(had.adjust || {}).some(Boolean));
     saveDraft();
     dishView(d.id);
-    showInfo(`${from || 'They'} rated version ${b.n}: ${draft.closeness}%. Their answers are filled in below. Check them, then get version ${b.n + 1}.`);
+    showInfo(`${from || 'They'} rated version ${b.n}: ${draft.closeness}%. Their answers are filled in below${replaced ? `, in place of what was there before${had.from ? ` (from ${had.from})` : ''}` : ''}. Check them, then get version ${b.n + 1}.`);
   }
   function routeHash() {
     const h = location.hash;
@@ -743,7 +894,7 @@ ${SCHEMA(true)}`;
         <div class="space-y-2 mt-3">${sorted.map(card).join('')}</div>
         <div class="mt-8 border-t border-line pt-4">
           <p class="font-semibold">Keep your dishes safe</p>
-          <p class="text-[13px] text-mute mb-3">They only live on this phone. Save a backup now and then, or to move to a new phone.</p>
+          <p class="text-[13px] text-mute mb-3">They only live on this phone. Save a backup now and then, or to move to a new phone. <span id="lastBackup" class="${!prefs.lastBackup || Date.now() - prefs.lastBackup > 14 * 864e5 ? 'text-tomato font-semibold' : ''}">${backupLine()}</span></p>
           <div class="grid grid-cols-2 gap-2">
             <button id="backupBtn" class="h-12 border-2 border-ink font-semibold active:bg-ink active:text-paper">Back up</button>
             <label class="h-12 flex items-center justify-center border-2 border-ink font-semibold cursor-pointer focus-within:ring-2 focus-within:ring-tomato">Load a backup<input id="restoreInput" type="file" accept=".json,application/json" class="sr-only" /></label>
@@ -883,8 +1034,7 @@ ${SCHEMA(true)}`;
       label.textContent = 'Reading the card...';
       try {
         const img = await compressImage(file, 1800, 0.9);
-        if (typeof puter === 'undefined' || !puter.ai.img2txt) throw new Error('no ocr');
-        const text = String(await puter.ai.img2txt(img) || '').trim();
+        const text = await readCard(img);
         if (!text) throw new Error('empty');
         const box = $('m-notes');
         box.value = (box.value ? box.value.trim() + '\n\n' : '') + text;
@@ -1039,6 +1189,7 @@ ${SCHEMA(true)}`;
           <h2 class="cond font-black text-[40px] leading-[.95] uppercase mt-4 [text-wrap:balance]">${esc(r.dishName || d.memory.name || 'Your dish')}</h2>
           ${r.whatWeThink ? `<p class="text-mute mt-2">${esc(r.whatWeThink)}</p>` : ''}
           ${meta.length ? `<p class="font-mono text-sm mt-3">${meta.join('  ·  ')}</p>` : ''}
+          ${b.quick ? `<p class="text-[13px] text-mute mt-2">Changed straight from your ratings, no AI. Amounts only, so check the changes below.</p>` : ''}
           ${hits.length ? `<p class="mt-4 border-l-4 border-tomato bg-counter p-3 text-sm"><span class="font-semibold">Heads up:</span> this has ${esc(hits.map(h => h[0]).join(', '))}, and you said to leave out ${esc([...new Set(hits.map(h => h[1]))].join(', '))}. ${editable ? 'Write this version again, or cross it out below.' : 'Leave it out when you cook.'}</p>` : ''}
           ${b.feedback ? `<p class="mt-3 text-sm"><span class="font-semibold">${b.feedback.from ? esc(b.feedback.from) + ' rated it' : b.feedback.by === 'cook' ? 'The cook rated it' : b.feedback.by === 'friend' ? 'Someone else rated it' : 'You rated it'}</span> ${b.feedback.closeness}% · ${esc(closeWord(b.feedback.closeness))}</p>` : ''}
 
@@ -1228,6 +1379,33 @@ ${SCHEMA(true)}`;
     $('sheetClose').focus();
   }
 
+  function editView(id) {
+    const d = getDish(id);
+    if (!d) return homeView();
+    nav({ v: 'edit', id });
+    hideError(); window.scrollTo(0, 0);
+    const m = d.memory;
+    const field = (key, label, val, rows, hint) => `
+      <label class="block font-semibold mb-1" for="e-${key}">${label}</label>
+      ${hint ? `<p class="text-[13px] text-mute mb-1">${hint}</p>` : ''}
+      ${rows ? `<textarea id="e-${key}" class="field mb-4" style="height:${rows}rem" maxlength="${key === 'notes' ? 3000 : 2000}">${esc(val || '')}</textarea>`
+             : `<input id="e-${key}" class="field mb-4" maxlength="120" value="${esc(val || '')}" />`}`;
+    $('view').innerHTML = `
+      <h2 class="cond font-black text-[34px] leading-[.95] uppercase mb-2">Edit details</h2>
+      <p class="text-sm text-mute mb-5">Changes are used from the next version on. Versions you already made stay as they are.</p>
+      ${field('name', 'Name of the dish', m.name)}
+      ${field('place', d.mode === 'still' ? 'Who makes it?' : d.mode === 'love' ? 'Where do you get it?' : 'Where or who was it from?', m.place)}
+      ${field('description', 'Describe it', m.description, 9)}
+      ${field('notes', 'Anything written down', m.notes, 7, 'A recipe card, notes from the cook, anything.')}`;
+    setSecondary('Back', () => dishView(d.id));
+    setPrimary('Save', () => {
+      m.name = $('e-name').value.trim(); m.place = $('e-place').value.trim();
+      m.description = $('e-description').value.trim(); m.notes = $('e-notes').value.trim();
+      d.updated = Date.now(); save(); dishView(d.id);
+      showInfo('Saved. The next version will use this.');
+    });
+  }
+
   function dishView(id, showN) {
     nav({ v: 'dish', id, n: showN || null });
     const d = getDish(id);
@@ -1263,7 +1441,7 @@ ${SCHEMA(true)}`;
     $('view').innerHTML = `
       <div class="flex items-start justify-between gap-3 mb-3">
         <p class="text-[13px] text-mute">${esc([d.memory.place, d.memory.when].filter(Boolean).join(' · ') || 'From memory')}</p>
-        <button id="delBtn" class="text-[13px] text-mute underline underline-offset-2 shrink-0">Delete</button>
+        <span class="shrink-0 flex gap-4"><button id="editBtn" class="text-[13px] text-mute underline underline-offset-2">Edit details</button><button id="delBtn" class="text-[13px] text-mute underline underline-offset-2">Delete</button></span>
       </div>
       <div id="avoidRow" class="flex items-center gap-2 mb-3 text-[13px]">
         <span class="flex-1">${d.memory.avoid ? `<span class="font-semibold">Leaving out:</span> ${esc(d.memory.avoid)}` : '<span class="text-mute">Nothing to leave out.</span>'}</span>
@@ -1272,7 +1450,7 @@ ${SCHEMA(true)}`;
       ${d.found ? `<div class="bg-ink text-paper p-4 mb-4"><p class="cond font-black text-2xl uppercase leading-none">Got it</p><p class="text-sm mt-1 text-[#cfc8be]">Version ${d.found} tasted right. <button id="unfound" class="underline underline-offset-2">Keep tweaking</button></p></div>` : ''}
       <div class="flex gap-2 overflow-x-auto pb-2 mb-4" aria-label="Versions">${stubs}</div>
       ${ticket(d, b, canFeedback)}
-      ${canFeedback ? `<button id="redoBtn" class="h-11 text-sm underline underline-offset-2 mb-4">Not what you asked for? Write version ${b.n} again</button>` : ''}
+      ${canFeedback ? `<button id="redoBtn" class="h-11 text-sm underline underline-offset-2 mb-4">${b.quick ? `Want the AI to take a proper look? Write version ${b.n} with AI` : `Not what you asked for? Write version ${b.n} again`}</button>` : ''}
       ${canFeedback ? feedbackPanel(d, b) : ''}`;
 
     document.querySelectorAll('.stub').forEach(s => s.onclick = () => { dishView(d.id, +s.dataset.n); window.scrollTo({ top: 0, behavior: 'smooth' }); });
@@ -1311,6 +1489,7 @@ ${SCHEMA(true)}`;
         if (!ok) { d.batches.push(removed); save(); dishView(d.id); }
       };
     }
+    $('editBtn').onclick = () => editView(d.id);
     if ($('unfound')) $('unfound').onclick = () => { d.found = null; save(); dishView(d.id); };
 
     setSecondary('Back', homeView);
@@ -1327,6 +1506,13 @@ ${SCHEMA(true)}`;
           setPrimary(`Get version ${b.n + 1}`, async () => {
             if (busy) return;
             commit(); save();
+            const quick = quickRecipe(d, b.recipe, b.feedback);
+            if (quick) {
+              d.batches.push({ n: b.n + 1, created: Date.now(), recipe: quick, feedback: null, quick: true });
+              d.updated = Date.now(); save(); draft = null; clearDraft(d.id);
+              dishView(d.id); window.scrollTo({ top: 0, behavior: 'smooth' });
+              return;
+            }
             const ok = await writeBatch(d);
             if (!ok) { b.feedback = null; save(); }
           });
@@ -1360,6 +1546,7 @@ ${SCHEMA(true)}`;
     try {
       if (st.v === 'dish' && getDish(st.id)) dishView(st.id, st.n || undefined);
       else if (st.v === 'rate' && st.p) rateView(st.p);
+      else if (st.v === 'edit' && getDish(st.id)) editView(st.id);
       else if (st.v === 'new') newView(st.mode);
       else if (st.v === 'pick') pickView();
       else homeView();
@@ -1379,6 +1566,8 @@ ${SCHEMA(true)}`;
       if (moved) save();
     }
     if (!routeHash()) homeView();
+    // Ask the browser not to clear saved dishes when space runs low (Safari can otherwise clear unused sites).
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch {}
   })();
   window.addEventListener('hashchange', () => { if (!busy) routeHash(); });
   if ('serviceWorker' in navigator && location.protocol === 'https:' && !IS_APP) navigator.serviceWorker.register('sw.js').catch(() => {});
