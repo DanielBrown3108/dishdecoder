@@ -175,7 +175,7 @@
     b.textContent = label; b.onclick = onClick; b.classList.remove('hidden');
   }
   let stepTimer = null, busy = false;
-  function setBusy(on) {
+  function setBusy(on, label) {
     busy = on;
     clearInterval(stepTimer);
     $('primaryBtn').disabled = on;
@@ -183,7 +183,7 @@
     if (!on) { $('primaryLabel').textContent = $('primaryLabel').dataset.idle || ''; return; }
     $('primaryLabel').dataset.idle = $('primaryLabel').textContent;
     let i = 0;
-    const show = () => { $('primaryLabel').innerHTML = `${STEPS[i % STEPS.length]}<span class="blink">_</span>`; i++; };
+    const show = () => { $('primaryLabel').innerHTML = `${esc(label || STEPS[i % STEPS.length])}<span class="blink">_</span>`; i++; };
     show();
   }
   const sectionHead = (title, num) => `
@@ -581,11 +581,163 @@ ${PATCH_SCHEMA}`;
     return String(out && out.text || '').trim();
   }
 
+  // ---------------- Recipe collections: a first version with no AI ----------------
+  // TheMealDB (free test key; 195 cuisines) and Wikibooks Cookbook (CC BY-SA 4.0, thousands of dishes worldwide).
+  const MEALDB = 'https://www.themealdb.com/api/json/v1/1/';
+  const WIKIBOOKS = 'https://en.wikibooks.org/w/api.php';
+  const STOP = new Set(['the', 'a', 'an', 'and', 'with', 'of', 'my', 'style', 'recipe', 'homemade', 'easy', 'best', 'grandma', 'grandmas', 'mums', 'moms', 'nans', 'aunt', 'auntie', 'aunties', 'de', 'la', 'le', 'el', 'al', 'con']);
+  const words = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/'s\b/g, '').replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/)
+    .filter(w => w && !STOP.has(w)).map(w => w.length > 3 ? w.replace(/(es|s)$/, '') : w);
+  // How well a found title matches what the person typed: 1 = every word matches both ways.
+  function matchScore(query, title) {
+    const q = words(query), t = words(title);
+    if (!q.length || !t.length) return 0;
+    const qInT = q.filter(w => t.includes(w)).length / q.length;
+    const tInQ = t.filter(w => q.includes(w)).length / t.length;
+    return qInT === 1 ? (tInQ === 1 ? 1 : .6 + .4 * tInQ) : qInT >= .5 && tInQ === 1 ? .7 : 0;
+  }
+  const withTimeout = (p, ms = 7000) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms))]);
+  const getJSON = async (url, opts) => { const r = await withTimeout(fetch(url, opts)); if (!r.ok) throw new Error('http ' + r.status); return r.json(); };
+
+  function stepsFromText(text) {
+    const lines = String(text || '').replace(/\r/g, '').split(/\n+/).map(s => s.trim())
+      .filter(s => s && !/^(step\s*\d+|\d+\.?)$/i.test(s)).map(s => s.replace(/^(step\s*\d+[:.)]?|\d+[.)])\s*/i, ''));
+    if (lines.length > 1) return lines;
+    const sentences = (lines[0] || '').match(/[^.!?]+[.!?]+(\s|$)/g) || lines;
+    const out = []; for (let i = 0; i < sentences.length; i += 2) out.push(sentences.slice(i, i + 2).join(' ').trim());
+    return out;
+  }
+  async function fromMealDB(name) {
+    const tries = [name, ...words(name).filter(w => w.length > 3)].slice(0, 3);
+    let best = null;
+    for (const q of tries) {
+      const data = await getJSON(MEALDB + 'search.php?s=' + encodeURIComponent(q)).catch(() => null);
+      for (const m of list(data && data.meals)) {
+        const sc = matchScore(name, m.strMeal);
+        if (sc > (best ? best.score : 0)) best = { score: sc, m };
+      }
+      if (best && best.score === 1) break;
+    }
+    if (!best || best.score < .75) return null;
+    const m = best.m, ingredients = [];
+    for (let i = 1; i <= 20; i++) {
+      const item = String(m['strIngredient' + i] || '').trim();
+      if (item) ingredients.push({ item, amount: String(m['strMeasure' + i] || '').trim(), component: 'Ingredients', source: 'traditional' });
+    }
+    const instructions = stepsFromText(m.strInstructions);
+    if (ingredients.length < 3 || !instructions.length) return null;
+    return { score: best.score, recipe: {
+      dishName: m.strMeal, whatWeThink: `The usual ${m.strArea && m.strArea !== 'Unknown' ? m.strArea + ' ' : ''}recipe, from a recipe collection. Rate it and it changes from there.`,
+      servings: '', totalTime: '', difficulty: '', ingredients, instructions, flavorNotes: [],
+      credit: { name: 'TheMealDB', url: 'https://www.themealdb.com/meal/' + encodeURIComponent(m.idMeal), title: m.strMeal } } };
+  }
+
+  // Wikibooks recipes are wiki text; pull out the ingredient list and the steps.
+  const unwiki = s => String(s || '')
+    .replace(/<ref[^>]*\/>|<ref[^>]*>[\s\S]*?<\/ref>/g, '').replace(/<nowiki\s*\/>/g, '').replace(/<[^>]+>/g, '')
+    .replace(/\{\{[^{}]*\}\}/g, '').replace(/\[\[(?:File|Image):[^\]]*\]\]/gi, '')
+    .replace(/\[\[(?:https?:\/\/\S+)\s+([^\]]+)\]\]/g, '$1').replace(/\[https?:\/\/\S+\s+([^\]]+)\]/g, '$1')
+    .replace(/\[\[[^\]|]*\|([^\]]*)\]\]/g, '$1').replace(/\[\[(?:Cookbook:)?([^\]]*)\]\]/g, '$1')
+    .replace(/'{2,}/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+  const AMT_WORDS = 'cups?|tablespoons?|tbsps?|tbs|teaspoons?|tsps?|g|grams?|kg|kilograms?|ml|millilit(?:er|re)s?|l|lit(?:er|re)s?|oz|ounces?|lbs?|pounds?|fl\\.? ?oz|pints?|quarts?|cans?|tins?|jars?|packets?|packages?|cloves?|pinch(?:es)?|dash(?:es)?|handfuls?|bunch(?:es)?|sprigs?|stalks?|sticks?|slices?|pieces?|cubes?|heads?|leaves|inch(?:es)?|cm|drops?|large|medium|small|whole|heaped|level|rounded';
+  const AMT_RE = new RegExp(`^((?:about\\s+)?[\\d½¼¾⅓⅔⅛.,/]+(?:\\s*(?:-|–|to)\\s*[\\d½¼¾⅓⅔⅛.,/]+)?(?:\\s*(?:${AMT_WORDS})\\b\\.?)*(?:\\s*\\([^)]*\\))?)(?:\\s+of)?\\s+(.+)$`, 'i');
+  function splitLine(line) {
+    const m = line.match(AMT_RE);
+    if (m) return { amount: m[1].trim(), item: m[2].trim() };
+    const t = line.match(/^(.*?),?\s+(to taste|as needed|for frying|for serving|for garnish)$/i);
+    return t ? { amount: t[2], item: t[1] } : { amount: '', item: line };
+  }
+  function section(src, names) {
+    const re = new RegExp(`^==+\\s*(?:${names})\\s*==+\\s*$`, 'im');
+    const m = src.match(re); if (!m) return null;
+    const rest = src.slice(m.index + m[0].length);
+    const end = rest.search(/^==(?!=)[^=].*==\s*$/m);
+    return end === -1 ? rest : rest.slice(0, end);
+  }
+  function parseWikibooks(src, title) {
+    const ingText = section(src, 'Ingredients'), stepText = section(src, 'Procedure|Directions|Method|Preparation|Instructions|Steps');
+    if (!ingText || !stepText) return null;
+    const ingredients = []; let component = 'Ingredients';
+    const lines = ingText.split('\n');
+    if (/\{\|/.test(ingText)) {            // table layout: Ingredient || Count || Volume || Weight
+      for (const row of ingText.replace(/\n?\|\}[\s\S]*$/, '').split(/\n\|-/)) {
+        const cells = row.replace(/^[\s|!]*/, '').split(/\|\||\n\|/).map(c => unwiki(c.replace(/^\s*\|/, '')));
+        if (cells.length < 2 || /^ingredient/i.test(cells[0]) || !cells[0] || /^\{\||^\|\}/.test(cells[0])) continue;
+        const parts = cells.slice(1).filter(c => c && !/^[–—-]$/.test(c));
+        ingredients.push({ item: cells[0], amount: parts.length > 1 ? `${parts[0]} (${parts.slice(1).join(', ')})` : (parts[0] || ''), component, source: 'traditional' });
+      }
+    } else {
+      for (const raw of lines) {
+        const h = raw.match(/^===+\s*(.+?)\s*===+/);
+        if (h) { component = unwiki(h[1]).replace(/^for (the )?/i, '').replace(/^\w/, c => c.toUpperCase()) || component; continue; }
+        if (!/^\*/.test(raw)) continue;
+        const line = unwiki(raw.replace(/^\*+\s*/, ''));
+        if (line) ingredients.push({ ...splitLine(line), component, source: 'traditional' });
+      }
+    }
+    const instructions = [];
+    for (const raw of stepText.split('\n')) {
+      if (/^#[#*:]/.test(raw) && instructions.length) { const t = unwiki(raw.replace(/^#[#*:]+\s*/, '')); if (t) instructions[instructions.length - 1] += ' ' + t; continue; }
+      if (/^[#*]/.test(raw)) { const t = unwiki(raw.replace(/^[#*]+\s*/, '')); if (t) instructions.push(t); }
+    }
+    if (ingredients.length < 3 || !instructions.length) return null;
+    const info = name => { const m = src.match(new RegExp(`\\|\\s*${name}\\s*=\\s*([^|\\n}]+)`, 'i')); return m ? unwiki(m[1]) : ''; };
+    const name = title.replace(/^Cookbook:/, '');
+    return { dishName: name, whatWeThink: 'The usual recipe, from a recipe collection. Rate it and it changes from there.',
+      servings: info('servings'), totalTime: info('time'), difficulty: '', ingredients, instructions, flavorNotes: [],
+      credit: { name: 'Wikibooks Cookbook', url: 'https://en.wikibooks.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_')), title: name, license: 'CC BY-SA 4.0' } };
+  }
+  async function fromWikibooks(name) {
+    const opts = { headers: { 'Api-User-Agent': 'GhostPlate/1.0 (https://danielbrown3108.github.io/dishdecoder/)' } };
+    const q = new URLSearchParams({ action: 'query', list: 'search', srsearch: name, srnamespace: '102', srlimit: '8', format: 'json', origin: '*' });
+    const data = await getJSON(WIKIBOOKS + '?' + q, opts).catch(() => null);
+    const hits = list(data && data.query && data.query.search)
+      .map(h => ({ title: h.title, score: matchScore(name, h.title.replace(/^Cookbook:/, '')) }))
+      .filter(h => h.score >= .75 && !/\/|Cuisine of|Recipes$/i.test(h.title)).sort((a, b) => b.score - a.score).slice(0, 2);
+    for (const h of hits) {
+      const p = new URLSearchParams({ action: 'parse', page: h.title, prop: 'wikitext', redirects: '1', format: 'json', formatversion: '2', origin: '*' });
+      const page = await getJSON(WIKIBOOKS + '?' + p, opts).catch(() => null);
+      const recipe = page && page.parse && parseWikibooks(page.parse.wikitext || '', page.parse.title || h.title);
+      if (recipe) return { score: h.score, recipe };
+    }
+    return null;
+  }
+  // Ask every collection at once and keep the closest match.
+  async function findRecipe(name) {
+    if (!name || !words(name).length) return null;
+    const found = (await Promise.all([fromMealDB(name), fromWikibooks(name)].map(p => p.catch(() => null)))).filter(Boolean);
+    found.sort((a, b) => b.score - a.score || b.recipe.ingredients.length - a.recipe.ingredients.length);
+    return found[0] ? found[0].recipe : null;
+  }
+
+  // Version 1: try the recipe collections first, unless the person gave their own written recipe.
+  async function firstVersion(d) {
+    if (d.memory.name && !d.memory.notes) {
+      hideError(); setBusy(true, 'Looking it up');
+      const r = await findRecipe(d.memory.name).catch(() => null);
+      setBusy(false);
+      if (r && (!avoidHits(d, r).length || !RELAY_URL)) {
+        d.batches.push({ n: 1, created: Date.now(), recipe: r, feedback: null, fromDb: true });
+        d.updated = Date.now(); save(); draft = null; clearDraft(d.id);
+        dishView(d.id); window.scrollTo({ top: 0, behavior: 'smooth' });
+        return true;
+      }
+      if (!RELAY_URL) {
+        showError(`Couldn't find "${d.memory.name}" in the recipe collections, and the AI is switched off for now. Try the name it goes by on menus, or in English. Use Edit details to change it.`);
+        return false;
+      }
+    } else if (!RELAY_URL) {
+      showError(d.memory.notes ? "The AI is switched off for now, so it can't turn your notes into a recipe yet. Your dish is saved." : "Add the name of the dish so it can be looked up in the recipe collections. The AI is switched off for now. Use Edit details to add it.");
+      return false;
+    }
+    return writeBatch(d);
+  }
+
   // ---------------- Quick changes: simple feedback is handled on the phone, no AI ----------------
   // Only small seasoning items are nudged. A flavor with no matching seasoning goes to the AI instead,
   // because the rule is never to add an ingredient just to hit a flavor.
   const FLAVOR_ITEMS = {
-    heat: /\bchil(?:i|li|e)s?\b|\bchil(?:l)?ies\b|scotch bonnet|habanero|jalape|cayenne|serrano|bird'?s.?eye|pepper flakes?|hot sauce|sriracha|gochu(?:jang|garu)|harissa|sambal|chipotle|wasabi|horseradish|peri.?peri|piri.?piri|tabasco|thai peppers?/i,
+    heat: /\bchil(?:i|li|e)s?\b|\bchil(?:l)?ies\b|scotch bonnet|habanero|jalape|cayenne|serrano|bird'?s.?eye|pepper flakes?|hot sauce|sriracha|gochu(?:jang|garu)|harissa|sambal|chipotle|wasabi|horseradish|peri.?peri|piri.?piri|tabasco|thai peppers?|hot peppers?/i,
     acidity: /\blimes?\b(?! leaf| leaves)|\blemons?\b|lemon juice|lime juice|vinegar|tamarind|sumac|calamansi|kalamansi|verjuice/i,
     sweetness: /sugar(?! snap)|honey|maple syrup|golden syrup|molasses|jaggery|agave|mirin|condensed milk|treacle/i,
     umami: /soy sauce|tamari|fish sauce|miso|parmesan|parmigiano|anchov|oyster sauce|\bmsg\b|worcestershire|dashi|bouillon|stock cube|shrimp paste|doenjang|maggi|nutritional yeast|tomato paste|bonito/i,
@@ -603,7 +755,15 @@ ${PATCH_SCHEMA}`;
     const n = readNum(s);
     if (!n) return raw + (factor > 1 ? ', go heavier than last time' : ', go lighter than last time');
     const rest = s.slice(n[1]).trim();
-    if (/^(-|–|to)\s*\d/.test(rest) || UNIT_RE.test(rest)) return fmtAmount(raw, factor, 'asis');   // ranges and measured amounts
+    const half = x => Math.max(.5, Math.round(x * 2) / 2);
+    const rg = rest.match(/^(-|–|to)\s*/);
+    if (rg) {
+      const n2 = readNum(rest.slice(rg[0].length));
+      const after = n2 ? rest.slice(rg[0].length + n2[1]).trim() : '';
+      if (n2 && !UNIT_RE.test(after)) return pre + fracStr(half(n[0] * factor)) + '–' + fracStr(half(n2[0] * factor)) + (after ? ' ' + after : '');   // a range of counts
+      return fmtAmount(raw, factor, 'asis');
+    }
+    if (UNIT_RE.test(rest)) return fmtAmount(raw, factor, 'asis');   // measured amounts
     // a count, like "1 scotch bonnet": keep to halves (quarters below one)
     const step = n[0] < 1 ? .25 : .5;
     let q = Math.max(.25, Math.round(n[0] * factor / step) * step);
@@ -707,7 +867,7 @@ ${PATCH_SCHEMA}`;
     const payload = { t: 'rate', v: 1, id: d.id, n: b.n, mode: d.mode || 'gone', name, who: d.memory.place || '', avoid: d.memory.avoid || '',
       r: { dishName: r.dishName, whatWeThink: r.whatWeThink, servings: r.servings, totalTime: r.totalTime, difficulty: r.difficulty,
         ingredients: list(r.ingredients).map(i => ({ item: i.item, amount: i.amount, component: i.component, source: i.source, why: i.why })),
-        instructions: r.instructions, chefTip: r.chefTip, changes: b.n > 1 ? r.changes : undefined } };
+        instructions: r.instructions, chefTip: r.chefTip, changes: b.n > 1 ? r.changes : undefined, credit: r.credit } };
     const link = appUrl() + '#rate=' + await packLink(payload);
     const text = d.mode === 'still'
       ? `I'm trying to make your ${name} and wrote down version ${b.n}. Can you look at it and tell me what's off? Takes a minute: ${link}`
@@ -875,8 +1035,7 @@ ${PATCH_SCHEMA}`;
         <p class="font-mono text-xs uppercase text-mute mb-2">Start with</p>
         ${modeButtons(false)}
         <label class="mt-4 h-11 inline-flex items-center text-sm underline underline-offset-2 cursor-pointer">New phone? Load a backup<input id="restoreInput" type="file" accept=".json,application/json" class="sr-only" /></label>
-        ${RELAY_URL ? '' : `<p class="text-[13px] text-mute mt-6">The AI that writes new recipes is switched off for now while it's being set up. You can still look at the example.</p>`}
-        <p class="text-[13px] text-mute mt-2">Free to use, no account. What you type and any photos are sent to Google's Gemini AI to write the recipe. Your dishes are saved on this phone only.</p>`;
+        <p class="text-[13px] text-mute mt-6">Free to use, no account. If the dish has a name, the first recipe comes from free recipe collections (TheMealDB and Wikibooks Cookbook). ${RELAY_URL ? "Otherwise, and for anything you write in your own words, what you type and any photos go to Google's Gemini AI." : "The AI for everything else is switched off for now while it's being set up."} Your dishes are saved on this phone only.</p>`;
       bindModes();
       $('restoreInput').onchange = e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) restoreDishes(f); };
       setSecondary(null);
@@ -976,7 +1135,7 @@ ${PATCH_SCHEMA}`;
             </div>`).join('')}
         </div>
       </section>
-      ${RELAY_URL ? '' : `<p class="text-[13px] text-mute">The AI is switched off for now while it's being set up, so this can't make a recipe yet.</p>`}`;
+      <p class="text-[13px] text-mute">${RELAY_URL ? "If it's a known dish, the first recipe comes from free recipe collections. Otherwise the AI writes it from what you put here." : "The first recipe comes from free recipe collections, so give it the name it goes by on menus. The AI is switched off for now, so a dish with no name, or one from your notes, has to wait."}</p>`;
 
     FLAVORS.forEach(f => {
       const el = $('s-' + f.key);
@@ -1020,7 +1179,7 @@ ${PATCH_SCHEMA}`;
       dishes.push(d);
       if (!save()) { dishes.pop(); return; }
       storePhoto(d);
-      writeBatch(d).then(ok => { if (!ok) dishView(d.id); });
+      firstVersion(d).then(ok => { if (!ok) { const m = $('error').classList.contains('hidden') ? null : $('error').textContent; dishView(d.id); if (m) showError(m); } });
     });
   }
 
@@ -1152,6 +1311,7 @@ ${PATCH_SCHEMA}`;
           <h2 class="cond font-black text-[40px] leading-[.95] uppercase mt-4 [text-wrap:balance]">${esc(r.dishName || d.memory.name || 'Your dish')}</h2>
           ${r.whatWeThink ? `<p class="text-mute mt-2">${esc(r.whatWeThink)}</p>` : ''}
           ${meta.length ? `<p class="font-mono text-sm mt-3">${meta.join('  ·  ')}</p>` : ''}
+          ${r.credit && /^https:\/\/(www\.themealdb\.com|en\.wikibooks\.org)\//.test(r.credit.url || '') ? `<p class="text-[13px] text-mute mt-2">${b.n === 1 ? 'From' : 'Started from'} <a class="underline underline-offset-2" href="${esc(r.credit.url)}" target="_blank" rel="noopener">${esc(r.credit.name)}: ${esc(r.credit.title)}</a>${r.credit.license ? ` (${esc(r.credit.license)})` : ''}.</p>` : ''}
           ${b.quick ? `<p class="text-[13px] text-mute mt-2">Changed straight from your ratings, no AI. Amounts only, so check the changes below.</p>` : ''}
           ${hits.length ? `<p class="mt-4 border-l-4 border-tomato bg-counter p-3 text-sm"><span class="font-semibold">Heads up:</span> this has ${esc(hits.map(h => h[0]).join(', '))}, and you said to leave out ${esc([...new Set(hits.map(h => h[1]))].join(', '))}. ${editable ? 'Write this version again, or cross it out below.' : 'Leave it out when you cook.'}</p>` : ''}
           ${b.feedback ? `<p class="mt-3 text-sm"><span class="font-semibold">${b.feedback.from ? esc(b.feedback.from) + ' rated it' : b.feedback.by === 'cook' ? 'The cook rated it' : b.feedback.by === 'friend' ? 'Someone else rated it' : 'You rated it'}</span> ${b.feedback.closeness}% · ${esc(closeWord(b.feedback.closeness))}</p>` : ''}
@@ -1295,7 +1455,7 @@ ${PATCH_SCHEMA}`;
     const ing = Object.entries(groups).map(([g, items]) => `${g}\n${items.join('\n')}`).join('\n\n');
     const steps = list(r.instructions).map((s, n) => `${n + 1}. ${fmtTemps(s)}`).join('\n');
     const serves = servingsText(r, f);
-    return `${r.dishName}${serves ? `\n${serves}` : ''}${d && d.memory.avoid ? `\nLeaves out: ${d.memory.avoid}` : ''}\n\nINGREDIENTS\n${ing}\n\nMETHOD\n${steps}${r.chefTip ? `\n\nTip: ${fmtTemps(r.chefTip)}` : ''}\n\nMade with Ghost Plate`;
+    return `${r.dishName}${serves ? `\n${serves}` : ''}${d && d.memory.avoid ? `\nLeaves out: ${d.memory.avoid}` : ''}\n\nINGREDIENTS\n${ing}\n\nMETHOD\n${steps}${r.chefTip ? `\n\nTip: ${fmtTemps(r.chefTip)}` : ''}${r.credit && r.credit.name ? `\n\n${r.credit.name.includes('Wikibooks') ? 'Based on' : 'Started from'} ${r.credit.name}: ${r.credit.url}${r.credit.license ? ` (${r.credit.license})` : ''}` : ''}\n\nMade with Ghost Plate`;
   }
 
   function servingsLine(r, f) {
@@ -1377,7 +1537,7 @@ ${PATCH_SCHEMA}`;
     if (!latest) {
       $('view').innerHTML = `<p class="text-mute">No recipe yet for this dish.</p>`;
       setSecondary('Back', homeView);
-      setPrimary('Get the first recipe', () => !busy && writeBatch(d));
+      setPrimary('Get the first recipe', () => !busy && firstVersion(d));
       return;
     }
     hideError();
@@ -1413,7 +1573,7 @@ ${PATCH_SCHEMA}`;
       ${d.found ? `<div class="bg-ink text-paper p-4 mb-4"><p class="cond font-black text-2xl uppercase leading-none">Got it</p><p class="text-sm mt-1 text-[#cfc8be]">Version ${d.found} tasted right. <button id="unfound" class="underline underline-offset-2">Keep tweaking</button></p></div>` : ''}
       <div class="flex gap-2 overflow-x-auto pb-2 mb-4" aria-label="Versions">${stubs}</div>
       ${ticket(d, b, canFeedback)}
-      ${canFeedback ? `<button id="redoBtn" class="h-11 text-sm underline underline-offset-2 mb-4">${b.quick ? `Want the AI to take a proper look? Write version ${b.n} with AI` : `Not what you asked for? Write version ${b.n} again`}</button>` : ''}
+      ${canFeedback && (RELAY_URL || !(b.quick || b.fromDb)) ? `<button id="redoBtn" class="h-11 text-sm underline underline-offset-2 mb-4">${b.fromDb ? 'Not the dish you meant? Have the AI write version 1 from your description' : b.quick ? `Want the AI to take a proper look? Write version ${b.n} with AI` : `Not what you asked for? Write version ${b.n} again`}</button>` : ''}
       ${canFeedback ? feedbackPanel(d, b) : ''}`;
 
     document.querySelectorAll('.stub').forEach(s => s.onclick = () => { dishView(d.id, +s.dataset.n); window.scrollTo({ top: 0, behavior: 'smooth' }); });

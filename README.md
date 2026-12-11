@@ -19,6 +19,15 @@ npm install && npm run css
 
 Setting up the AI relay: see `relay/README.md`.
 
+## Recipe collections
+
+If a dish has a name (and no written notes), version 1 comes from free recipe collections, with no AI:
+
+- [TheMealDB](https://www.themealdb.com): dishes from 195 countries. Uses the free test key `1`, which is meant for development and testing; buy a supporter key before a public launch and put it in `MEALDB`.
+- [Wikibooks Cookbook](https://en.wikibooks.org/wiki/Cookbook:Table_of_Contents): thousands of recipes from around the world, shared under CC BY-SA 4.0. The app credits and links the original on the recipe and in anything sent from it.
+
+Both are asked at once and the closest name match wins. Vague names (like just "chicken") are not matched.
+
 ## Turning it into a phone app
 
 The site is built to be wrapped as an iPhone and Android app with Capacitor, without a rewrite:
@@ -39,4 +48,5 @@ npm run app:sync     # after each change
 ```
 
 Set your own `appId` in `capacitor.config.json` before the first build; it can't change after publishing.
+
 
